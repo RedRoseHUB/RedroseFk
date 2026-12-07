@@ -1,0 +1,1268 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+local Mouse = LocalPlayer:GetMouse()
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "Combat & Farm Hub | Rayfield",
+	LoadingTitle = "Loading Hub...",
+	LoadingSubtitle = "Knit / Combat / Titles / Workspace",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "RayfieldGameHub",
+		FileName = "Config"
+	},
+	KeySystem = false
+})
+
+-- ==========================================
+-- OPTIONAL GAME MODULES & CONTROLLER LOOKUP
+-- ==========================================
+local GameInputController = nil
+pcall(function()
+	local packages = ReplicatedStorage:FindFirstChild("Packages")
+	if packages and packages:FindFirstChild("Knit") then
+		local Knit = require(packages.Knit)
+		if type(Knit.GetController) == "function" then
+			GameInputController = Knit.GetController("InputController")
+		end
+	end
+end)
+
+local TitlesModule = nil
+local TitleShineModule = nil
+pcall(function()
+	local modules = ReplicatedStorage:FindFirstChild("Modules")
+	if modules then
+		if modules:FindFirstChild("Titles") then
+			TitlesModule = require(modules.Titles)
+		end
+		if modules:FindFirstChild("TitleShine") then
+			TitleShineModule = require(modules.TitleShine)
+		end
+	end
+end)
+
+-- ==========================================
+-- STATE & CONFIG
+-- ==========================================
+local Config = {
+	-- AutoFarm (Global)
+	AutoFarm = false,
+	AutoAttackFarm = true,
+	AttackInterval = 0.25,
+	TargetMode = "Nearest", -- "Nearest", "Radius"
+	SelectedEnemyName = "All",
+	FarmRadius = 150,
+	FarmPosition = "Behind", -- "Behind", "Above", "Under", "Orbit"
+	FarmDistance = 5,
+	FarmHeight = 0,
+	OrbitSpeed = 3.5,
+
+	-- Click Kill (Single Target Until Dead, Then Stop)
+	ClickKill = false,
+
+	-- Lock View
+	LockEnemyView = false,
+	LockRange = 80,
+
+	-- Combat & Misc
+	SwingBypassNoStun = false, -- Loop Combo 1 (anti combo 3 stun)
+	ContinuousSwing = false,
+	SwingAnimMultiplier = 2.0,
+	InfStamina = false,
+	AntiRagdoll = false,
+
+	-- Pull NPC in Front of Player (Max 35)
+	PullNPC = false,
+	PullRadius = 35,
+	PullFrontDistance = 7,
+	PullHeightOffset = 0,
+
+	-- Hitbox Changer
+	HitboxChanger = false,
+	HitboxSize = 10,
+	HitboxTransparency = 0.75,
+
+	-- Visual / Bypass Title
+	BypassTitle = false,
+	LoopTitle = true,
+	SelectedTitle = "Apex Hunter",
+
+	-- Chest & ESP
+	ChestESP = false,
+	AutoOpenChest = false,
+	ChestSearchRange = 250,
+	RequireKeyCheck = false,
+
+	-- Player & Teleport
+	SelectedArea = "",
+	LoopWS = false,
+	WalkSpeed = 28,
+	HipHeightEnabled = false,
+	HipHeight = 2,
+	InfJump = false,
+	AntiAFK = false
+}
+
+local State = {
+	ClickKillTarget = nil,
+	OrbitAngle = 0,
+	BaseHipHeight = nil,
+	ChestESPObjects = {},
+	LastAttackTrigger = 0,
+	LastCombo1Reset = 0,
+	Combo1Track = nil,
+	OriginalHitboxes = {},
+	OriginalTitleLabels = {},
+}
+
+-- ==========================================
+-- HELPER FUNCTIONS
+-- ==========================================
+local function getCharacter()
+	return LocalPlayer.Character
+end
+
+local function getHumanoid(char)
+	char = char or getCharacter()
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot(char)
+	char = char or getCharacter()
+	return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso"))
+end
+
+local function getNPCFolder()
+	return Workspace:FindFirstChild("NPCS")
+end
+
+local function isNPCAlive(model)
+	if not model or not model:IsA("Model") or model == getCharacter() then
+		return false
+	end
+	if not model:IsDescendantOf(Workspace) then
+		return false
+	end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+	return hum and root and hum.Health > 0
+end
+
+local function getEnemyNames()
+	local names = { "All" }
+	local seen = { ["All"] = true }
+	local npcFolder = getNPCFolder()
+	if npcFolder then
+		for _, npc in ipairs(npcFolder:GetChildren()) do
+			if not seen[npc.Name] then
+				seen[npc.Name] = true
+				table.insert(names, npc.Name)
+			end
+		end
+	end
+	return names
+end
+
+-- ==========================================
+-- COMBO 1 LOOP & SWING ANIMATION HELPERS (LIGHTWEIGHT)
+-- ==========================================
+local function getAnimator(char, hum)
+	if hum then
+		local anim = hum:FindFirstChildOfClass("Animator")
+		if anim then return anim end
+	end
+	if char then
+		return char:FindFirstChildWhichIsA("Animator", true)
+	end
+	return nil
+end
+
+local function stepSwingAnimation(char, hum)
+	local animator = getAnimator(char, hum)
+	if not animator then return end
+
+	local tracks = animator:GetPlayingAnimationTracks()
+	if #tracks == 0 then return end
+
+	local primaryTrack = nil
+	for _, track in ipairs(tracks) do
+		local prio = track.Priority
+		if prio == Enum.AnimationPriority.Action
+			or prio == Enum.AnimationPriority.Action2
+			or prio == Enum.AnimationPriority.Action3
+			or prio == Enum.AnimationPriority.Action4 then
+			local n = string.lower(track.Name)
+			if string.find(n, "1") or string.find(n, "swing") or string.find(n, "attack") or string.find(n, "m1") then
+				primaryTrack = track
+				break
+			end
+			if not primaryTrack then
+				primaryTrack = track
+			end
+		end
+	end
+
+	if not primaryTrack then return end
+
+	local speed = Config.SwingAnimMultiplier
+	pcall(function()
+		trackAdjust = primaryTrack:AdjustSpeed(speed)
+	end)
+
+	-- Loop Combo 1 agar tidak masuk ke akhir combo / stun sesudah combo 3
+	if Config.SwingBypassNoStun then
+		if State.Combo1Track ~= primaryTrack then
+			State.Combo1Track = primaryTrack
+			State.LastCombo1Reset = os.clock()
+		end
+
+		local len = primaryTrack.Length
+		local nearEnd = (len > 0 and primaryTrack.TimePosition >= (len * 0.72))
+		local timeElapsed = (os.clock() - State.LastCombo1Reset) >= 0.14
+
+		if nearEnd and timeElapsed then
+			State.LastCombo1Reset = os.clock()
+			pcall(function()
+				primaryTrack.TimePosition = 0
+				primaryTrack:AdjustSpeed(speed)
+			end)
+		end
+	end
+end
+
+local function triggerAttackAction()
+	local char = getCharacter()
+	local hum = getHumanoid(char)
+	if not char or not hum then return end
+
+	stepSwingAnimation(char, hum)
+
+	if GameInputController and type(GameInputController.AttackAction) == "function" then
+		pcall(function()
+			GameInputController:AttackAction(false)
+		end)
+	end
+
+	local tool = char:FindFirstChildOfClass("Tool")
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+	end
+end
+
+-- ==========================================
+-- BYPASS TITLE (VISUAL) HELPERS
+-- ==========================================
+local KnownTitleSet = {}
+local function getTitleOptions()
+	local list = {}
+	table.clear(KnownTitleSet)
+	if type(TitlesModule) == "table" then
+		for titleName, _ in pairs(TitlesModule) do
+			if type(titleName) == "string" and not KnownTitleSet[titleName] then
+				KnownTitleSet[titleName] = true
+				table.insert(list, titleName)
+			end
+		end
+	end
+	if #list == 0 then
+		local fallback = {
+			"Apex Hunter", "Dragonslayer", "OG Hunter", "Elite Hunter",
+			"Living Legend", "Wraithbane", "Warmaster", "Doombringer",
+			"Wildmaster", "Deathbane", "Brutecrusher", "Rookie"
+		}
+		for _, titleName in ipairs(fallback) do
+			KnownTitleSet[titleName] = true
+			table.insert(list, titleName)
+		end
+	else
+		table.sort(list)
+	end
+	if not KnownTitleSet[Config.SelectedTitle] and #list > 0 then
+		Config.SelectedTitle = list[1]
+	end
+	return list
+end
+
+local function getTitleColor(titleName)
+	if type(TitlesModule) == "table" and TitlesModule[titleName] and typeof(TitlesModule[titleName].Colour) == "Color3" then
+		return TitlesModule[titleName].Colour
+	end
+	if TitleShineModule and type(TitleShineModule.Colour) == "function" then
+		local ok, col = pcall(TitleShineModule.Colour, titleName)
+		if ok and typeof(col) == "Color3" then
+			return col
+		end
+	end
+	return Color3.fromRGB(255, 196, 44)
+end
+
+local function isTitleCandidateLabel(label)
+	if not label:IsA("TextLabel") then return false end
+	local nameLower = label.Name:lower()
+	local textVal = label.Text or ""
+	local textLower = textVal:lower()
+	if nameLower:find("title") or nameLower:find("rank") or nameLower:find("badge") then
+		return true
+	end
+	if KnownTitleSet[textVal] then
+		return true
+	end
+	for knownName, _ in pairs(KnownTitleSet) do
+		if textLower == knownName:lower() then
+			return true
+		end
+	end
+	return false
+end
+
+local function collectTitleLabels()
+	local labels = {}
+	local seen = {}
+	local function scanContainer(container)
+		if not container then return end
+		for _, desc in ipairs(container:GetDescendants()) do
+			if isTitleCandidateLabel(desc) and not seen[desc] then
+				seen[desc] = true
+				table.insert(labels, desc)
+			end
+		end
+	end
+	scanContainer(LocalPlayer:FindFirstChild("PlayerGui"))
+	scanContainer(getCharacter())
+	return labels
+end
+
+local function applyBypassTitleVisual()
+	if not Config.BypassTitle then return end
+	local chosenTitle = Config.SelectedTitle
+	if not chosenTitle or chosenTitle == "" then return end
+	local titleColor = getTitleColor(chosenTitle)
+	local labels = collectTitleLabels()
+	for _, label in ipairs(labels) do
+		if not State.OriginalTitleLabels[label] then
+			State.OriginalTitleLabels[label] = {
+				Text = label.Text,
+				TextColor3 = label.TextColor3
+			}
+		end
+		pcall(function()
+			label.Text = chosenTitle
+			label.TextColor3 = titleColor
+			if TitleShineModule and type(TitleShineModule.Apply) == "function" then
+				TitleShineModule.Apply(label, chosenTitle)
+			end
+		end)
+	end
+end
+
+local function resetBypassTitleVisual()
+	for label, orig in pairs(State.OriginalTitleLabels) do
+		if label and label.Parent then
+			pcall(function()
+				if TitleShineModule and type(TitleShineModule.Clear) == "function" then
+					TitleShineModule.Clear(label)
+				end
+				label.Text = orig.Text
+				label.TextColor3 = orig.TextColor3
+			end)
+		end
+		State.OriginalTitleLabels[label] = nil
+	end
+end
+
+-- ==========================================
+-- AUTOFARM & PULL NPC & HITBOX HELPERS
+-- ==========================================
+local function getAutoFarmTarget()
+	local root = getRoot()
+	if not root then return nil end
+	local npcFolder = getNPCFolder()
+	if not npcFolder then return nil end
+	local bestNPC = nil
+	local bestDist = math.huge
+	for _, npc in ipairs(npcFolder:GetChildren()) do
+		if isNPCAlive(npc) then
+			local matchesName = (Config.SelectedEnemyName == "All") or (npc.Name == Config.SelectedEnemyName)
+			if matchesName then
+				local targetRoot = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head")
+				local dist = (targetRoot.Position - root.Position).Magnitude
+				if Config.TargetMode == "Radius" and dist > Config.FarmRadius then
+					continue
+				end
+				if dist < bestDist then
+					bestDist = dist
+					bestNPC = npc
+				end
+			end
+		end
+	end
+	return bestNPC
+end
+
+local function computeFarmCFrame(targetRoot, dt)
+	local basePos = targetRoot.Position + Vector3.new(0, Config.FarmHeight, 0)
+	local dist = math.max(1, Config.FarmDistance)
+	if Config.FarmPosition == "Behind" then
+		local pos = basePos - (targetRoot.CFrame.LookVector * dist)
+		return CFrame.lookAt(pos, targetRoot.Position)
+	elseif Config.FarmPosition == "Above" then
+		local pos = basePos + Vector3.new(0, dist, 0)
+		return CFrame.lookAt(pos, targetRoot.Position)
+	elseif Config.FarmPosition == "Under" then
+		local pos = targetRoot.Position - Vector3.new(0, math.max(dist, math.abs(Config.FarmHeight) + 2), 0)
+		return CFrame.lookAt(pos, targetRoot.Position)
+	elseif Config.FarmPosition == "Orbit" then
+		State.OrbitAngle = (State.OrbitAngle + Config.OrbitSpeed * dt) % (math.pi * 2)
+		local offset = Vector3.new(math.cos(State.OrbitAngle) * dist, Config.FarmHeight, math.sin(State.OrbitAngle) * dist)
+		local pos = targetRoot.Position + offset
+		return CFrame.lookAt(pos, targetRoot.Position)
+	end
+	return targetRoot.CFrame * CFrame.new(0, Config.FarmHeight, dist)
+end
+
+local function pullNearbyNPCsInFront()
+	if not Config.PullNPC then return end
+	local root = getRoot()
+	local npcFolder = getNPCFolder()
+	if not root or not npcFolder then return end
+	local effectiveRadius = math.clamp(Config.PullRadius, 10, 35)
+	local pullFrontPos = (root.CFrame * CFrame.new(0, Config.PullHeightOffset, -math.max(2, Config.PullFrontDistance))).Position
+	for _, npc in ipairs(npcFolder:GetChildren()) do
+		if isNPCAlive(npc) then
+			local nRoot = npc:FindFirstChild("HumanoidRootPart")
+			if nRoot then
+				local dist = (nRoot.Position - root.Position).Magnitude
+				if dist <= effectiveRadius then
+					pcall(function()
+						nRoot.Anchored = false
+						nRoot.AssemblyLinearVelocity = Vector3.zero
+						nRoot.AssemblyAngularVelocity = Vector3.zero
+						nRoot.CFrame = CFrame.lookAt(pullFrontPos, root.Position)
+					end)
+				end
+			end
+		end
+	end
+end
+
+local function resetAllHitboxes()
+	for part, orig in pairs(State.OriginalHitboxes) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = orig.Size
+				part.Transparency = orig.Transparency
+				part.CanCollide = orig.CanCollide
+			end)
+		end
+		State.OriginalHitboxes[part] = nil
+	end
+end
+
+local function updateHitboxes()
+	local npcFolder = getNPCFolder()
+	if not Config.HitboxChanger or not npcFolder then
+		resetAllHitboxes()
+		return
+	end
+	local activeParts = {}
+	local newSize = Vector3.new(Config.HitboxSize, Config.HitboxSize, Config.HitboxSize)
+	for _, npc in ipairs(npcFolder:GetChildren()) do
+		if isNPCAlive(npc) then
+			local part = npc:FindFirstChild("HumanoidRootPart")
+			if part and part:IsA("BasePart") then
+				activeParts[part] = true
+				if not State.OriginalHitboxes[part] then
+					State.OriginalHitboxes[part] = {
+						Size = part.Size,
+						Transparency = part.Transparency,
+						CanCollide = part.CanCollide
+					}
+				end
+				pcall(function()
+					part.Size = newSize
+					part.Transparency = Config.HitboxTransparency
+					part.CanCollide = false
+				end)
+			end
+		end
+	end
+	for part, _ in pairs(State.OriginalHitboxes) do
+		if not activeParts[part] then
+			if part and part.Parent then
+				pcall(function()
+					part.Size = State.OriginalHitboxes[part].Size
+					part.Transparency = State.OriginalHitboxes[part].Transparency
+					part.CanCollide = State.OriginalHitboxes[part].CanCollide
+				end)
+			end
+			State.OriginalHitboxes[part] = nil
+		end
+	end
+end
+
+-- ==========================================
+-- CHEST ESP & AUTO OPEN HELPERS
+-- ==========================================
+local function getChestFolder()
+	return Workspace:FindFirstChild("LootChestsLocal")
+end
+
+local function getChestPart(chest)
+	if chest:IsA("BasePart") then return chest end
+	if chest:IsA("Model") then
+		return chest.PrimaryPart or chest:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return chest:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function clearChestESP()
+	for chest, gui in pairs(State.ChestESPObjects) do
+		if gui and gui.Parent then
+			gui:Destroy()
+		end
+		State.ChestESPObjects[chest] = nil
+	end
+end
+
+local function updateChestESP()
+	local chestFolder = getChestFolder()
+	local root = getRoot()
+	if not Config.ChestESP or not chestFolder then
+		clearChestESP()
+		return
+	end
+	local activeChests = {}
+	for _, chest in ipairs(chestFolder:GetChildren()) do
+		local part = getChestPart(chest)
+		if part then
+			activeChests[chest] = true
+			local gui = State.ChestESPObjects[chest]
+			if not gui then
+				gui = Instance.new("BillboardGui")
+				gui.Name = "ChestESP_Gui"
+				gui.AlwaysOnTop = true
+				gui.Size = UDim2.new(0, 140, 0, 36)
+				gui.StudsOffset = Vector3.new(0, 3, 0)
+				gui.Parent = part
+
+				local dot = Instance.new("Frame")
+				dot.Name = "Dot"
+				dot.Size = UDim2.new(0, 12, 0, 12)
+				dot.Position = UDim2.new(0.5, -6, 0, 0)
+				dot.BackgroundColor3 = Color3.fromRGB(255, 65, 65)
+				dot.BorderSizePixel = 0
+				dot.Parent = gui
+
+				local corner = Instance.new("UICorner")
+				corner.CornerRadius = UDim.new(1, 0)
+				corner.Parent = dot
+
+				local label = Instance.new("TextLabel")
+				label.Name = "Info"
+				label.Size = UDim2.new(1, 0, 0, 20)
+				label.Position = UDim2.new(0, 0, 0, 14)
+				label.BackgroundTransparency = 1
+				label.TextColor3 = Color3.fromRGB(255, 255, 255)
+				label.TextStrokeTransparency = 0.4
+				label.Font = Enum.Font.GothamBold
+				label.TextSize = 11
+				label.Parent = gui
+
+				State.ChestESPObjects[chest] = gui
+			end
+			local dot = gui:FindFirstChild("Dot")
+			local label = gui:FindFirstChild("Info")
+			local dist = root and math.floor((part.Position - root.Position).Magnitude) or 0
+			if dot then
+				dot.BackgroundColor3 = (dist <= 25) and Color3.fromRGB(65, 155, 255) or Color3.fromRGB(255, 65, 65)
+			end
+			if label then
+				label.Text = string.format("%s [%dm]", chest.Name, dist)
+			end
+		end
+	end
+	for chest, gui in pairs(State.ChestESPObjects) do
+		if not activeChests[chest] then
+			if gui then gui:Destroy() end
+			State.ChestESPObjects[chest] = nil
+		end
+	end
+end
+
+local function findKeyForChest(chest)
+	local chestBase = chest.Name:gsub("Chest$", "")
+	local searchContainers = {
+		LocalPlayer:FindFirstChild("Backpack"),
+		getCharacter(),
+		Workspace
+	}
+	for _, container in ipairs(searchContainers) do
+		if container then
+			for _, item in ipairs(container:GetDescendants()) do
+				local n = item.Name:lower()
+				if n:find("key") and (n:find(chestBase:lower()) or n:find("chest")) then
+					return item
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function tryOpenChest(chest)
+	local part = getChestPart(chest)
+	local root = getRoot()
+	if not part or not root then return end
+	if Config.RequireKeyCheck then
+		local keyItem = findKeyForChest(chest)
+		if keyItem and keyItem:IsA("Tool") and keyItem.Parent == LocalPlayer:FindFirstChild("Backpack") then
+			local hum = getHumanoid()
+			if hum then
+				pcall(function() hum:EquipTool(keyItem) end)
+			end
+		end
+	end
+	root.CFrame = part.CFrame * CFrame.new(0, 2.5, 3.5)
+	for _, desc in ipairs(chest:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") then
+			pcall(function()
+				fireproximityprompt(desc)
+			end)
+		elseif desc:IsA("ClickDetector") then
+			pcall(function()
+				fireclickdetector(desc)
+			end)
+		end
+	end
+end
+
+-- ==========================================
+-- AREA TELEPORT COLLECTOR
+-- ==========================================
+local AreaCFrames = {}
+local AreaNames = {}
+local function collectAreas()
+	table.clear(AreaCFrames)
+	table.clear(AreaNames)
+	local function addFolderLocations(folder, prefix)
+		if not folder then return end
+		for _, child in ipairs(folder:GetDescendants()) do
+			if child:IsA("BasePart") then
+				local key = prefix .. child.Name
+				if not AreaCFrames[key] then
+					AreaCFrames[key] = child.CFrame + Vector3.new(0, 4, 0)
+					table.insert(AreaNames, key)
+				end
+			end
+		end
+	end
+	addFolderLocations(Workspace:FindFirstChild("StageZones"), "[Stage] ")
+	addFolderLocations(Workspace:FindFirstChild("NPCSpawn"), "[Spawn] ")
+	addFolderLocations(Workspace:FindFirstChild("LobbyMain"), "[Lobby] ")
+	table.sort(AreaNames)
+	if #AreaNames > 0 and Config.SelectedArea == "" then
+		Config.SelectedArea = AreaNames[1]
+	end
+end
+
+collectAreas()
+local TitleOptions = getTitleOptions()
+
+-- ==========================================
+-- TABS & CONTROLS
+-- ==========================================
+local FarmTab = Window:CreateTab("AutoFarm", "swords")
+local CombatTab = Window:CreateTab("Combat", "zap")
+local VisualTab = Window:CreateTab("Visual / Title", "sparkles")
+local ChestTab = Window:CreateTab("Chest ESP", "box")
+local PlayerTab = Window:CreateTab("Player & TP", "navigation")
+
+-- --- AUTOFARM TAB ---
+FarmTab:CreateToggle({
+	Name = "Auto Farm (Continuous)",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.AutoFarm = val
+	end
+})
+
+FarmTab:CreateToggle({
+	Name = "Auto Attack on AutoFarm",
+	CurrentValue = true,
+	Callback = function(val)
+		Config.AutoAttackFarm = val
+	end
+})
+
+FarmTab:CreateSlider({
+	Name = "Auto Attack Interval (sec)",
+	Range = { 0.08, 1.5 },
+	Increment = 0.02,
+	CurrentValue = 0.25,
+	Callback = function(val)
+		Config.AttackInterval = val
+	end
+})
+
+FarmTab:CreateDropdown({
+	Name = "Target Mode",
+	Options = { "Nearest", "Radius" },
+	CurrentOption = { "Nearest" },
+	Callback = function(opt)
+		Config.TargetMode = opt[1]
+	end
+})
+
+local EnemyDropdown = FarmTab:CreateDropdown({
+	Name = "Filter Enemy Name",
+	Options = getEnemyNames(),
+	CurrentOption = { "All" },
+	Callback = function(opt)
+		Config.SelectedEnemyName = opt[1]
+	end
+})
+
+FarmTab:CreateButton({
+	Name = "Refresh Enemy List",
+	Callback = function()
+		EnemyDropdown:Refresh(getEnemyNames())
+	end
+})
+
+FarmTab:CreateSlider({
+	Name = "Farm Radius",
+	Range = { 20, 500 },
+	Increment = 5,
+	CurrentValue = 150,
+	Callback = function(val)
+		Config.FarmRadius = val
+	end
+})
+
+FarmTab:CreateDropdown({
+	Name = "Farm Position",
+	Options = { "Behind", "Above", "Under", "Orbit" },
+	CurrentOption = { "Behind" },
+	Callback = function(opt)
+		Config.FarmPosition = opt[1]
+	end
+})
+
+FarmTab:CreateSlider({
+	Name = "Distance",
+	Range = { 1, 25 },
+	Increment = 0.5,
+	CurrentValue = 5,
+	Callback = function(val)
+		Config.FarmDistance = val
+	end
+})
+
+FarmTab:CreateSlider({
+	Name = "Height Offset",
+	Range = { -15, 25 },
+	Increment = 0.5,
+	CurrentValue = 0,
+	Callback = function(val)
+		Config.FarmHeight = val
+	end
+})
+
+FarmTab:CreateSlider({
+	Name = "Orbit Speed",
+	Range = { 0.5, 15 },
+	Increment = 0.5,
+	CurrentValue = 3.5,
+	Callback = function(val)
+		Config.OrbitSpeed = val
+	end
+})
+
+FarmTab:CreateToggle({
+	Name = "Click Kill (Single Target Until Dead)",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.ClickKill = val
+		if not val then
+			State.ClickKillTarget = nil
+		end
+	end
+})
+
+FarmTab:CreateButton({
+	Name = "Cancel Current Click Kill Target",
+	Callback = function()
+		State.ClickKillTarget = nil
+	end
+})
+
+FarmTab:CreateToggle({
+	Name = "Lock Enemy View",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.LockEnemyView = val
+	end
+})
+
+-- --- COMBAT TAB ---
+CombatTab:CreateToggle({
+	Name = "Pull NPC to Front of Player",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.PullNPC = val
+	end
+})
+
+CombatTab:CreateSlider({
+	Name = "Pull Radius (Max 35)",
+	Range = { 10, 35 },
+	Increment = 1,
+	CurrentValue = 35,
+	Callback = function(val)
+		Config.PullRadius = math.clamp(val, 10, 35)
+	end
+})
+
+CombatTab:CreateSlider({
+	Name = "Pull Front Distance",
+	Range = { 2, 25 },
+	Increment = 1,
+	CurrentValue = 7,
+	Callback = function(val)
+		Config.PullFrontDistance = val
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "Loop Combo 1 (Anti Combo-3 Stun)",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.SwingBypassNoStun = val
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "Continuous Swing Loop",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.ContinuousSwing = val
+	end
+})
+
+CombatTab:CreateSlider({
+	Name = "Swing Animation Speed Multiplier",
+	Range = { 1, 8 },
+	Increment = 0.25,
+	CurrentValue = 2,
+	Callback = function(val)
+		Config.SwingAnimMultiplier = val
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "Hitbox Changer",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.HitboxChanger = val
+		updateHitboxes()
+	end
+})
+
+CombatTab:CreateSlider({
+	Name = "Hitbox Size",
+	Range = { 2, 40 },
+	Increment = 1,
+	CurrentValue = 10,
+	Callback = function(val)
+		Config.HitboxSize = val
+		if Config.HitboxChanger then
+			updateHitboxes()
+		end
+	end
+})
+
+CombatTab:CreateButton({
+	Name = "Reset Hitboxes",
+	Callback = function()
+		resetAllHitboxes()
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "Inf Stamina (Client Override)",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.InfStamina = val
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "No Ragdoll / Anti Knockback",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.AntiRagdoll = val
+	end
+})
+
+-- --- VISUAL / TITLE TAB ---
+VisualTab:CreateToggle({
+	Name = "Bypass Title (Visual Only)",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.BypassTitle = val
+		if val then
+			applyBypassTitleVisual()
+		else
+			resetBypassTitleVisual()
+		end
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "Loop Apply Title",
+	CurrentValue = true,
+	Callback = function(val)
+		Config.LoopTitle = val
+	end
+})
+
+local TitleDropdown = VisualTab:CreateDropdown({
+	Name = "Select Title",
+	Options = TitleOptions,
+	CurrentOption = { Config.SelectedTitle },
+	Callback = function(opt)
+		Config.SelectedTitle = opt[1]
+		if Config.BypassTitle then
+			applyBypassTitleVisual()
+		end
+	end
+})
+
+VisualTab:CreateButton({
+	Name = "Refresh Title List",
+	Callback = function()
+		TitleDropdown:Refresh(getTitleOptions())
+	end
+})
+
+VisualTab:CreateButton({
+	Name = "Reset Visual Title",
+	Callback = function()
+		Config.BypassTitle = false
+		resetBypassTitleVisual()
+	end
+})
+
+-- --- CHEST TAB ---
+ChestTab:CreateToggle({
+	Name = "Chest ESP (Red / Blue Dot)",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.ChestESP = val
+		updateChestESP()
+	end
+})
+
+ChestTab:CreateToggle({
+	Name = "Auto Open Chest",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.AutoOpenChest = val
+	end
+})
+
+ChestTab:CreateToggle({
+	Name = "Check / Equip Matching Key",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.RequireKeyCheck = val
+	end
+})
+
+ChestTab:CreateSlider({
+	Name = "Chest Search Radius",
+	Range = { 30, 800 },
+	Increment = 10,
+	CurrentValue = 250,
+	Callback = function(val)
+		Config.ChestSearchRange = val
+	end
+})
+
+-- --- PLAYER & TELEPORT TAB ---
+local AreaDropdown = PlayerTab:CreateDropdown({
+	Name = "Select Area",
+	Options = #AreaNames > 0 and AreaNames or { "None" },
+	CurrentOption = { Config.SelectedArea ~= "" and Config.SelectedArea or "None" },
+	Callback = function(opt)
+		Config.SelectedArea = opt[1]
+	end
+})
+
+PlayerTab:CreateButton({
+	Name = "Teleport to Selected Area",
+	Callback = function()
+		local root = getRoot()
+		local cf = AreaCFrames[Config.SelectedArea]
+		if root and cf then
+			root.CFrame = cf
+		end
+	end
+})
+
+PlayerTab:CreateButton({
+	Name = "Refresh Area List",
+	Callback = function()
+		collectAreas()
+		AreaDropdown:Refresh(#AreaNames > 0 and AreaNames or { "None" })
+	end
+})
+
+PlayerTab:CreateToggle({
+	Name = "Anti-AFK",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.AntiAFK = val
+	end
+})
+
+PlayerTab:CreateToggle({
+	Name = "Loop WalkSpeed",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.LoopWS = val
+	end
+})
+
+PlayerTab:CreateSlider({
+	Name = "WalkSpeed",
+	Range = { 16, 150 },
+	Increment = 1,
+	CurrentValue = 28,
+	Callback = function(val)
+		Config.WalkSpeed = val
+	end
+})
+
+PlayerTab:CreateToggle({
+	Name = "HipHeight On / Off",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.HipHeightEnabled = val
+		local hum = getHumanoid()
+		if hum then
+			if val then
+				State.BaseHipHeight = State.BaseHipHeight or hum.HipHeight
+				hum.HipHeight = Config.HipHeight
+			elseif State.BaseHipHeight then
+				hum.HipHeight = State.BaseHipHeight
+			end
+		end
+	end
+})
+
+PlayerTab:CreateSlider({
+	Name = "HipHeight Value",
+	Range = { 0, 20 },
+	Increment = 0.5,
+	CurrentValue = 2,
+	Callback = function(val)
+		Config.HipHeight = val
+		local hum = getHumanoid()
+		if Config.HipHeightEnabled and hum then
+			hum.HipHeight = val
+		end
+	end
+})
+
+PlayerTab:CreateToggle({
+	Name = "Infinite Jump",
+	CurrentValue = false,
+	Callback = function(val)
+		Config.InfJump = val
+	end
+})
+
+-- ==========================================
+-- EVENTS & MAIN LOOPS
+-- ==========================================
+LocalPlayer.Idled:Connect(function()
+	if not Config.AntiAFK then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
+end)
+
+Mouse.Button1Down:Connect(function()
+	if not Config.ClickKill then return end
+	local target = Mouse.Target
+	if not target then return end
+	local npcFolder = getNPCFolder()
+	local current = target
+	while current and current ~= Workspace do
+		if npcFolder and current.Parent == npcFolder and isNPCAlive(current) then
+			State.ClickKillTarget = current
+			break
+		end
+		current = current.Parent
+	end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+	if Config.InfJump then
+		local hum = getHumanoid()
+		if hum then
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end
+	end
+end)
+
+-- AutoOpen Chest loop
+task.spawn(function()
+	while task.wait(0.8) do
+		if Config.AutoOpenChest then
+			local chestFolder = getChestFolder()
+			local root = getRoot()
+			if chestFolder and root then
+				for _, chest in ipairs(chestFolder:GetChildren()) do
+					if not Config.AutoOpenChest then break end
+					local part = getChestPart(chest)
+					if part and (part.Position - root.Position).Magnitude <= Config.ChestSearchRange then
+						tryOpenChest(chest)
+						task.wait(0.45)
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- ESP, Hitbox, & Bypass Title refresh loop
+task.spawn(function()
+	while task.wait(0.35) do
+		if Config.ChestESP then
+			updateChestESP()
+		elseif next(State.ChestESPObjects) ~= nil then
+			clearChestESP()
+		end
+		if Config.HitboxChanger then
+			updateHitboxes()
+		elseif next(State.OriginalHitboxes) ~= nil then
+			resetAllHitboxes()
+		end
+		if Config.BypassTitle and Config.LoopTitle then
+			applyBypassTitleVisual()
+		end
+	end
+end)
+
+-- RenderStepped combat, pull, autofarm, lock view, & movement loop
+RunService.RenderStepped:Connect(function(dt)
+	local char = getCharacter()
+	local hum = getHumanoid(char)
+	local root = getRoot(char)
+	if not char or not hum or not root then return end
+
+	stepSwingAnimation(char, hum)
+
+	local clickTarget = nil
+	if Config.ClickKill and State.ClickKillTarget then
+		if isNPCAlive(State.ClickKillTarget) then
+			clickTarget = State.ClickKillTarget
+		else
+			State.ClickKillTarget = nil
+		end
+	end
+
+	-- Anti Ragdoll / Anti Knockback
+	if Config.AntiRagdoll then
+		hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+		hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+		if hum.PlatformStand and not (clickTarget or Config.AutoFarm) then
+			hum.PlatformStand = false
+		end
+		for _, child in ipairs(root:GetChildren()) do
+			if child:IsA("BodyVelocity") or child:IsA("BodyAngularVelocity") or child:IsA("LinearVelocity") then
+				child:Destroy()
+			end
+		end
+	end
+
+	-- Loop WalkSpeed
+	if Config.LoopWS then
+		hum.WalkSpeed = Config.WalkSpeed
+	end
+
+	-- HipHeight
+	if Config.HipHeightEnabled then
+		hum.HipHeight = Config.HipHeight
+	end
+
+	-- Inf Stamina
+	if Config.InfStamina then
+		if char:GetAttribute("Stamina") ~= nil then
+			char:SetAttribute("Stamina", 100)
+		end
+		if LocalPlayer:GetAttribute("Stamina") ~= nil then
+			LocalPlayer:SetAttribute("Stamina", 100)
+		end
+	end
+
+	-- Pull NPC in Front of Player (Max 35)
+	pullNearbyNPCsInFront()
+
+	-- Active Target: Click Kill > AutoFarm
+	local farmTarget = (not clickTarget and Config.AutoFarm) and getAutoFarmTarget() or nil
+	local activeTarget = clickTarget or farmTarget
+	if activeTarget then
+		local targetRoot = activeTarget:FindFirstChild("HumanoidRootPart") or activeTarget:FindFirstChild("Head")
+		if targetRoot then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = computeFarmCFrame(targetRoot, dt)
+		end
+	end
+
+	-- Lock Enemy View
+	if Config.LockEnemyView and Camera then
+		local lockCandidate = activeTarget or getAutoFarmTarget()
+		if lockCandidate then
+			local aimPart = lockCandidate:FindFirstChild("Head") or lockCandidate:FindFirstChild("HumanoidRootPart")
+			if aimPart then
+				local dist = (aimPart.Position - root.Position).Magnitude
+				if dist <= Config.LockRange then
+					Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, aimPart.Position)
+				end
+			end
+		end
+	end
+
+	-- Attack trigger (AutoFarm AutoAttack / ClickKill / ContinuousSwing)
+	local cooldown = (farmTarget and Config.AutoAttackFarm) and Config.AttackInterval or 0.14
+	local shouldAttack = false
+	if clickTarget ~= nil then
+		shouldAttack = true
+	elseif farmTarget ~= nil and Config.AutoAttackFarm then
+		shouldAttack = true
+	elseif Config.ContinuousSwing then
+		shouldAttack = true
+	end
+
+	if shouldAttack and (os.clock() - State.LastAttackTrigger) >= cooldown then
+		State.LastAttackTrigger = os.clock()
+		triggerAttackAction()
+	end
+end)
