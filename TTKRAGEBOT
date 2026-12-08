@@ -1,0 +1,1322 @@
+-- TTK Combined Utility (Rayfield UI)
+-- 1 Toggle Bypass + Combat / Ragebot Controls
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LogService = game:GetService("LogService")
+
+local LocalPlayer = Players.LocalPlayer
+local genv = getgenv()
+
+-- Bersihkan instance lama bila script di-execute ulang
+if type(genv.__ttk_ic_bypass_unload) == "function" then
+	pcall(genv.__ttk_ic_bypass_unload)
+end
+if type(genv.__ttk_rb_unload) == "function" then
+	pcall(genv.__ttk_rb_unload)
+end
+
+-- ==========================================
+-- LOAD RAYFIELD UI
+-- ==========================================
+local function loadRayfield()
+	local urls = {
+		"https://sirius.menu/rayfield",
+		"https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua",
+	}
+	for _, url in ipairs(urls) do
+		local ok, lib = pcall(function()
+			return loadstring(game:HttpGet(url))()
+		end)
+		if ok and lib then
+			return lib
+		end
+	end
+	return nil
+end
+
+local Rayfield = loadRayfield()
+if not Rayfield then
+	warn("[TTK Rayfield] Gagal memuat Rayfield UI.")
+	return
+end
+
+-- ==========================================
+-- SHARED STATE & CONFIG
+-- ==========================================
+local EXPECTED_PLACE_VERSION = 2038
+
+local CombatConfig = {
+	BypassEnabled = false,
+	Enabled = false,
+	AutoFire = true,
+	TeamCheck = true,
+	VisibleCheck = true,
+	PenetrationCheck = true,
+	ZeroSpread = true,
+	NoRecoil = true,
+	Prediction = true,
+	TargetPart = "Head",
+	FallbackPart = "UpperTorso",
+	TargetPlayers = true,
+	TargetBots = true,
+	TargetZombies = true,
+	UseFov = false,
+	FovRadius = 360,
+	MaxDistance = 800,
+	MaxTargetsPerTick = 3,
+	MinFireDelay = 0.06,
+	ToggleKey = Enum.KeyCode.F6,
+}
+
+genv.TTK_Ragebot = CombatConfig
+genv.__ttk_bypass_ok = false
+
+-- ==========================================
+-- BYPASS MODULE (SINGLE TOGGLE)
+-- ==========================================
+local bypassHookedFns = {}
+local bypassInstalled = false
+local bypassInstalling = false
+
+local function safeHookFn(fn, replacement, bucket)
+	if type(fn) ~= "function" then
+		return nil
+	end
+	if type(isfunctionhooked) == "function" and isfunctionhooked(fn) and type(restorefunction) == "function" then
+		pcall(restorefunction, fn)
+	end
+	local orig = hookfunction(fn, replacement)
+	table.insert(bucket, fn)
+	return orig
+end
+
+local function unhookBucket(bucket)
+	for i = #bucket, 1, -1 do
+		local fn = bucket[i]
+		if type(isfunctionhooked) == "function" and isfunctionhooked(fn) and type(restorefunction) == "function" then
+			pcall(restorefunction, fn)
+		end
+		bucket[i] = nil
+	end
+end
+
+local function findUpvaluesByNames(fn, names)
+	local found = {}
+	if type(fn) ~= "function" or type(debug.getupvalues) ~= "function" then
+		return found
+	end
+	for _, val in pairs(debug.getupvalues(fn)) do
+		if type(val) == "function" then
+			local n = debug.info(val, "n")
+			if names[n] and not found[n] then
+				found[n] = val
+			end
+		end
+	end
+	return found
+end
+
+local function findLogResponderConnection(combat)
+	if type(getconnections) ~= "function" then
+		return nil, nil
+	end
+
+	local preferred = combat:FindFirstChild("TickHoldFlag")
+	if preferred and preferred:IsA("RemoteEvent") then
+		for _, conn in ipairs(getconnections(preferred.OnClientEvent)) do
+			if conn.Function then
+				local src = debug.info(conn.Function, "s")
+				if type(src) == "string" and string.find(src, "IntegrityController", 1, true) then
+					return preferred, conn
+				end
+			end
+		end
+	end
+
+	for _, child in ipairs(combat:GetChildren()) do
+		if child:IsA("RemoteEvent") then
+			for _, conn in ipairs(getconnections(child.OnClientEvent)) do
+				if conn.Function then
+					local src = debug.info(conn.Function, "s")
+					if type(src) == "string" and string.find(src, "IntegrityController", 1, true) then
+						return child, conn
+					end
+				end
+			end
+		end
+	end
+
+	return nil, nil
+end
+
+local function disableBypass()
+	genv.__ttk_bypass_ok = false
+	bypassInstalled = false
+	bypassInstalling = false
+	unhookBucket(bypassHookedFns)
+end
+
+local function enableBypass()
+	if bypassInstalled then
+		genv.__ttk_bypass_ok = true
+		return true
+	end
+	if bypassInstalling then
+		return false
+	end
+	bypassInstalling = true
+
+	local function failBypass(reason)
+		warn("[TTK Bypass] " .. tostring(reason))
+		disableBypass()
+		return false
+	end
+
+	if not RunService:IsStudio() and game.PlaceVersion ~= EXPECTED_PLACE_VERSION then
+		return failBypass(string.format("PlaceVersion %d != %d. Bypass dibatalkan.", game.PlaceVersion, EXPECTED_PLACE_VERSION))
+	end
+
+	local modulesFolder = ReplicatedStorage:FindFirstChild("Modules")
+	local clientControllers = modulesFolder and modulesFolder:FindFirstChild("Client") and modulesFolder.Client:FindFirstChild("Controllers")
+	local icModule = clientControllers and clientControllers:FindFirstChild("IntegrityController")
+	if not icModule then
+		return failBypass("IntegrityController tidak ditemukan.")
+	end
+
+	local okIC, IntegrityController = pcall(require, icModule)
+	if not okIC or type(IntegrityController) ~= "table" or type(IntegrityController.Start) ~= "function" then
+		return failBypass("Gagal require IntegrityController.")
+	end
+
+	local upvals = findUpvaluesByNames(IntegrityController.Start, {
+		send = true,
+		exactLine = true,
+		chunkLine = true,
+	})
+	local sendFn = upvals.send
+	local exactLineFn = upvals.exactLine
+	local chunkLineFn = upvals.chunkLine
+
+	if type(sendFn) ~= "function" or type(exactLineFn) ~= "function" or type(chunkLineFn) ~= "function" then
+		return failBypass("Upvalue IntegrityController tidak lengkap.")
+	end
+
+	local banners = {
+		"dark dex",
+		"simple spy",
+		"remote spy",
+		"synapse x",
+		"script-ware",
+		"hydroxide",
+		"dex explorer",
+		"hookmetamethod",
+		"getrawmetatable",
+	}
+
+	local sharedFolder = modulesFolder and modulesFolder:FindFirstChild("Shared")
+	local okBanners, loadedBanners = pcall(function()
+		local mod = sharedFolder and sharedFolder:FindFirstChild("LogBanners")
+		if mod and mod:IsA("ModuleScript") then
+			return require(mod)
+		end
+		return nil
+	end)
+	if okBanners and type(loadedBanners) == "table" then
+		banners = loadedBanners
+	end
+
+	local extraKeywords = {
+		"potassium",
+		"getgenv",
+		"hookfunction",
+		"newcclosure",
+		"restorefunction",
+		"silent_aim",
+		"integrity_bypass",
+		"ragebot",
+		"instant_reload",
+		"esp.lua",
+	}
+
+	local function isSuspiciousLog(msg)
+		if string.find(msg, "is not allowed to be forked", 1, true) then
+			return true
+		end
+		if type(exactLineFn) == "function" then
+			local ok, res = pcall(exactLineFn, msg)
+			if ok and res then
+				return true
+			end
+		end
+		if type(chunkLineFn) == "function" then
+			local ok, res = pcall(chunkLineFn, msg)
+			if ok and res ~= nil then
+				return true
+			end
+		end
+		local lowerMsg = string.lower(msg)
+		for _, sig in ipairs(banners) do
+			if string.find(lowerMsg, sig, 1, true) then
+				return true
+			end
+		end
+		for _, kw in ipairs(extraKeywords) do
+			if string.find(lowerMsg, kw, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
+	if not RunService:IsStudio() then
+		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+		local combat = remotes and remotes:FindFirstChild("Combat")
+		if not combat then
+			return failBypass("Remotes.Combat tidak ditemukan.")
+		end
+
+		local deadline = os.clock() + 8
+		local psb, targetConn
+		while os.clock() < deadline do
+			psb, targetConn = findLogResponderConnection(combat)
+			if psb and targetConn then
+				break
+			end
+			task.wait(0.1)
+		end
+
+		if not (psb and targetConn and targetConn.Function) then
+			return failBypass("Log responder connection tidak ditemukan.")
+		end
+
+		local pendingChallenge = nil
+		local scheduled = false
+		local lastSentAt = -math.huge
+
+		local function sendCleanLogs()
+			scheduled = false
+			local challenge = pendingChallenge
+			pendingChallenge = nil
+			if not challenge or not genv.__ttk_bypass_ok then
+				return
+			end
+			lastSentAt = os.clock()
+			pcall(function()
+				local history = LogService:GetLogHistory()
+				local payload = {}
+				local byteTotal = 0
+				for i = #history, 1, -1 do
+					if #payload >= 200 then
+						break
+					end
+					local entry = history[i]
+					local msg = tostring(entry.message)
+					if not isSuspiciousLog(msg) then
+						local clipped = string.sub(msg, 1, 300)
+						byteTotal += #clipped + 16
+						if byteTotal > 32000 then
+							break
+						end
+						payload[#payload + 1] = {
+							entry.timestamp,
+							entry.messageType.Value,
+							clipped,
+						}
+					end
+				end
+				local n = #payload
+				for i = 1, math.floor(n * 0.5) do
+					payload[i], payload[n - i + 1] = payload[n - i + 1], payload[i]
+				end
+				psb:FireServer(challenge, os.time(), payload)
+			end)
+		end
+
+		safeHookFn(targetConn.Function, function(challenge)
+			if not genv.__ttk_bypass_ok then
+				return
+			end
+			if typeof(challenge) ~= "string" or #challenge > 64 then
+				return
+			end
+			pendingChallenge = challenge
+			if not scheduled then
+				scheduled = true
+				task.delay(math.max(0, lastSentAt + 5 - os.clock()), sendCleanLogs)
+			end
+		end, bypassHookedFns)
+
+		if type(isfunctionhooked) == "function" and not isfunctionhooked(targetConn.Function) then
+			return failBypass("Gagal hook log responder.")
+		end
+	end
+
+	safeHookFn(sendFn, function()
+		if genv.__ttk_bypass_ok then
+			return nil
+		end
+	end, bypassHookedFns)
+
+	if type(isfunctionhooked) == "function" and not isfunctionhooked(sendFn) then
+		return failBypass("Gagal hook send().")
+	end
+
+	bypassInstalled = true
+	bypassInstalling = false
+	genv.__ttk_bypass_ok = true
+	return true
+end
+
+local function setBypassState(active)
+	CombatConfig.BypassEnabled = active
+	if active then
+		return enableBypass()
+	else
+		disableBypass()
+		return true
+	end
+end
+
+genv.__ttk_ic_bypass_unload = function()
+	disableBypass()
+	genv.__ttk_ic_bypass_unload = nil
+end
+
+-- ==========================================
+-- COMBAT / RAGEBOT MODULE
+-- ==========================================
+local Modules = ReplicatedStorage:WaitForChild("Modules")
+local Registries = ReplicatedStorage:WaitForChild("Registries")
+
+local BulletController = require(Modules.Client.Controllers.BulletController)
+local GunController = require(Modules.Client.Controllers.GunController)
+local CameraPOV = require(Modules.Client.CameraPOV)
+local SpreadUtil = require(Modules.Shared.SpreadUtil)
+local WeaponCartridge = require(Modules.Shared.Weapons.WeaponCartridge)
+local Weapons = require(Registries.Weapons)
+local BulletDefs = require(Registries.BulletDefs)
+local FriendlyFire = require(Modules.Shared.Combat.FriendlyFire)
+local Hostility = require(Modules.Shared.Combat.Hostility)
+local Penetration = require(Modules.Shared.Penetration)
+local DoorLeaf = require(Modules.Shared.DoorLeaf)
+local VehicleState = require(Modules.Shared.Vehicles.VehicleState)
+local OperatorPresenter = require(Modules.Client.Character.OperatorPresenter)
+local RaycastFilterCache = require(Modules.Shared.RaycastFilterCache)
+
+local okAgent, AgentManager = pcall(require, Modules.Client.Controllers.AgentManager)
+local okZombie, ZombieHitClaim = pcall(require, Modules.Client.Controllers.ZombieHitClaim)
+
+local function resolveGlassPart(part)
+	local cur = part
+	for _ = 1, 4 do
+		if cur and cur:IsA("BasePart") and (CollectionService:HasTag(cur, "Glass") or CollectionService:HasTag(cur, "Glass_Fragile")) then
+			return cur
+		end
+		if not cur then
+			break
+		end
+		cur = cur.Parent
+	end
+	return nil
+end
+
+local function isSolidObstruction(inst)
+	if not inst then
+		return false
+	end
+	local model = inst:FindFirstAncestorOfClass("Model")
+	if model and Players:GetPlayerFromCharacter(model) then
+		return false
+	end
+	local cur = inst.Parent
+	while cur and cur ~= workspace do
+		if cur:IsA("Model") and cur:GetAttribute("OwnerUserId") ~= nil then
+			return false
+		end
+		cur = cur.Parent
+	end
+	return resolveGlassPart(inst) == nil
+end
+
+local function resolveMuzzle(eyePos, muzzleCF, rayParams)
+	if not muzzleCF then
+		return eyePos
+	end
+	local pos = muzzleCF.Position
+	local delta = pos - eyePos
+	if delta.Magnitude > 0.001 and workspace:Raycast(eyePos, delta, rayParams) ~= nil then
+		return (muzzleCF * CFrame.new(0, 0, 1.5)).Position
+	end
+	return pos
+end
+
+local function simHeadSight(eyePos, muzzlePos, dir, rayParams)
+	local unit = if dir.Magnitude > 1e-4 then dir.Unit else Vector3.new(0, 0, -1)
+	local hit1 = workspace:Raycast(muzzlePos, unit * 8, rayParams)
+	local dist = if hit1 then math.max(hit1.Distance - 0.05, 0) else 8
+	local toEnd = muzzlePos + unit * dist - eyePos
+	if toEnd.Magnitude > 0.001 then
+		local hit2 = workspace:Raycast(eyePos, toEnd, rayParams)
+		if hit2 and isSolidObstruction(hit2.Instance) then
+			return eyePos, toEnd.Unit
+		end
+	end
+	return muzzlePos, dir
+end
+
+local function solvePassedDirForEye(eyePos, muzzlePos, targetPos)
+	local desired = targetPos - eyePos
+	if desired.Magnitude < 1e-4 then
+		return nil
+	end
+	local u = desired.Unit
+	local dVec = eyePos - muzzlePos
+	local b = dVec:Dot(u)
+	local c = dVec:Dot(dVec) - 64
+	local disc = b * b - c
+	if disc < 0 then
+		return u
+	end
+	local t = -b + math.sqrt(disc)
+	if t <= 0 then
+		return u
+	end
+	local endPt = eyePos + u * t
+	local delta = endPt - muzzlePos
+	if delta.Magnitude < 1e-4 then
+		return u
+	end
+	return delta.Unit
+end
+
+local cachedExclude = {}
+local cachedExcludeGen = -1
+local cachedExcludeVeh = nil
+local cachedContainerSet = {}
+local sharedRayParams = RaycastParams.new()
+sharedRayParams.FilterType = Enum.RaycastFilterType.Exclude
+local baseFilterApplied = false
+
+local cachedProjParams = nil
+local cachedProjGen = -1
+local cachedProjVeh = nil
+
+local function getCachedProjectileParams()
+	local gen = RaycastFilterCache.Generation()
+	local vehAttr = if LocalPlayer then LocalPlayer:GetAttribute(VehicleState.PLAYER_VEHICLE_ATTR) else nil
+	if cachedProjParams and gen == cachedProjGen and vehAttr == cachedProjVeh then
+		return cachedProjParams
+	end
+	cachedProjGen = gen
+	cachedProjVeh = vehAttr
+	cachedProjParams = BulletController.ProjectileParams(LocalPlayer)
+	return cachedProjParams
+end
+
+local function getBaseExclude()
+	local gen = RaycastFilterCache.Generation()
+	local vehAttr = if LocalPlayer then LocalPlayer:GetAttribute(VehicleState.PLAYER_VEHICLE_ATTR) else nil
+	if gen == cachedExcludeGen and vehAttr == cachedExcludeVeh and #cachedExclude > 0 then
+		return cachedExclude
+	end
+	cachedExcludeGen = gen
+	cachedExcludeVeh = vehAttr
+	baseFilterApplied = false
+	local list = {}
+	table.clear(cachedContainerSet)
+	for _, player in ipairs(Players:GetPlayers()) do
+		local char = player.Character
+		if char then
+			table.insert(list, char)
+			cachedContainerSet[char] = true
+		end
+	end
+	for _, name in ipairs({ "MercPlayers", "Ignore", "_CosmeticProjectiles", "ServerMercs", "MercPuppets", "MockPlayers" }) do
+		local container = workspace:FindFirstChild(name)
+		if container then
+			table.insert(list, container)
+			cachedContainerSet[container] = true
+		end
+	end
+	local cam = workspace.CurrentCamera
+	if cam then
+		table.insert(list, cam)
+	end
+	local activeMap = workspace:FindFirstChild("ActiveMap") or workspace:FindFirstChild("Map")
+	if activeMap then
+		local touchables = activeMap:FindFirstChild("Touchables")
+		if touchables then
+			table.insert(list, touchables)
+		end
+		local ignore = activeMap:FindFirstChild("Ignore")
+		if ignore then
+			table.insert(list, ignore)
+		end
+	end
+	if typeof(vehAttr) == "string" and vehAttr ~= "" then
+		local veh = VehicleState.Find(vehAttr)
+		if veh then
+			table.insert(list, veh)
+		end
+	end
+	cachedExclude = list
+	return list
+end
+
+local function isRigCoveredByBase(rig)
+	if not rig then
+		return true
+	end
+	if cachedContainerSet[rig] then
+		return true
+	end
+	local parent = rig.Parent
+	return parent ~= nil and cachedContainerSet[parent] == true
+end
+
+local function isLineClear(origin, targetPos, targetRig, weaponSpec, bulletDef)
+	local dir = targetPos - origin
+	if dir.Magnitude <= 0.05 then
+		return true
+	end
+
+	local base = getBaseExclude()
+	local exclude = base
+	local cloned = false
+	if not isRigCoveredByBase(targetRig) then
+		exclude = table.clone(base)
+		table.insert(exclude, targetRig)
+		cloned = true
+	end
+	if cloned or not baseFilterApplied then
+		sharedRayParams.FilterDescendantsInstances = exclude
+		baseFilterApplied = not cloned
+	end
+
+	local allowDoor = CombatConfig.PenetrationCheck and weaponSpec and (not bulletDef or (bulletDef.Speed or 0) <= 0)
+	local penState = if allowDoor then Penetration.NewState(weaponSpec) else nil
+	local curOrigin = origin
+	local unit = dir.Unit
+
+	for _ = 1, 10 do
+		local rem = (targetPos - curOrigin).Magnitude
+		if rem <= 0.05 then
+			return true
+		end
+		local hit = workspace:Raycast(curOrigin, unit * rem, sharedRayParams)
+		if not hit then
+			return true
+		end
+		local glass = resolveGlassPart(hit.Instance)
+		if glass then
+			if not cloned then
+				exclude = table.clone(exclude)
+				cloned = true
+				baseFilterApplied = false
+			end
+			if not table.find(exclude, glass) then
+				table.insert(exclude, glass)
+				sharedRayParams.FilterDescendantsInstances = exclude
+			end
+			curOrigin = hit.Position + unit * 0.05
+		else
+			local door = DoorLeaf.Find(hit.Instance)
+			local doorInfo = door and DoorLeaf.Of(door)
+			if doorInfo and table.find(doorInfo.parts, hit.Instance) and penState and Penetration.PassDoor(penState) then
+				if not cloned then
+					exclude = table.clone(exclude)
+					cloned = true
+					baseFilterApplied = false
+				end
+				for _, dp in ipairs(doorInfo.parts) do
+					if not table.find(exclude, dp) then
+						table.insert(exclude, dp)
+					end
+				end
+				sharedRayParams.FilterDescendantsInstances = exclude
+				curOrigin = hit.Position + unit * 0.05
+			else
+				return false
+			end
+		end
+	end
+	return false
+end
+
+local hitZoneCache = setmetatable({}, { __mode = "k" })
+
+local function findHitZones(rig, preferred, fallback)
+	local cached = hitZoneCache[rig]
+	if cached and cached.pref == preferred and cached.fall == fallback then
+		local p1 = cached.p1
+		local p2 = cached.p2
+		if (not p1 or p1:IsDescendantOf(rig)) and (not p2 or p2:IsDescendantOf(rig)) then
+			return p1, p2
+		end
+	end
+
+	local prefPart, fallPart, anyPart
+	for _, desc in ipairs(rig:GetDescendants()) do
+		if desc:IsA("BasePart") and desc.CanQuery then
+			local mbp = desc:GetAttribute("MercBodyPart")
+			if typeof(mbp) == "string" then
+				if mbp == preferred then
+					prefPart = desc
+				elseif fallback and mbp == fallback and not fallPart then
+					fallPart = desc
+				elseif not anyPart then
+					anyPart = desc
+				end
+			end
+		end
+	end
+	local p1 = prefPart or fallPart or anyPart
+	local p2 = if prefPart then (fallPart or anyPart) else nil
+	hitZoneCache[rig] = {
+		pref = preferred,
+		fall = fallback,
+		p1 = p1,
+		p2 = p2,
+	}
+	return p1, p2
+end
+
+local function getRigVelocity(player, rig, part)
+	if player and player.Character then
+		local hrp = player.Character:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp:IsA("BasePart") then
+			return hrp.AssemblyLinearVelocity
+		end
+	end
+	if rig then
+		local hrp = rig:FindFirstChild("HumanoidRootPart") or rig.PrimaryPart
+		if hrp and hrp:IsA("BasePart") and not hrp.Anchored then
+			return hrp.AssemblyLinearVelocity
+		end
+	end
+	if part and not part.Anchored then
+		return part.AssemblyLinearVelocity
+	end
+	return Vector3.zero
+end
+
+local zombieModels = {}
+for _, child in ipairs(workspace:GetChildren()) do
+	if child:IsA("Model") and typeof(child:GetAttribute("ZombieId")) == "number" then
+		zombieModels[child] = true
+	end
+end
+
+local wsAddedConn = workspace.ChildAdded:Connect(function(child)
+	if child:IsA("Model") and typeof(child:GetAttribute("ZombieId")) == "number" then
+		zombieModels[child] = true
+	end
+end)
+
+local wsRemovedConn = workspace.ChildRemoved:Connect(function(child)
+	zombieModels[child] = nil
+end)
+
+local mercByOwner = {}
+local candidatesOut = {}
+local seenRigs = {}
+
+local function collectCandidates()
+	table.clear(candidatesOut)
+	table.clear(seenRigs)
+	table.clear(mercByOwner)
+	local myTeam = Hostility.TeamOfPlayer(LocalPlayer)
+	local mercPlayers = workspace:FindFirstChild("MercPlayers")
+	local mercChildren = if mercPlayers then mercPlayers:GetChildren() else nil
+
+	if mercChildren then
+		for _, child in ipairs(mercChildren) do
+			if child:IsA("Model") and child:GetAttribute("Dead") ~= true then
+				local ownerId = child:GetAttribute("OwnerUserId")
+				if typeof(ownerId) == "number" and OperatorPresenter.IsLiveBody(child) then
+					mercByOwner[ownerId] = child
+				end
+			end
+		end
+	end
+
+	if CombatConfig.TargetPlayers then
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer then
+				local skip = false
+				if player:GetAttribute("SpawnProtected") == true or player:GetAttribute("Godmode") == true then
+					skip = true
+				end
+				if not skip and CombatConfig.TeamCheck and not FriendlyFire.Affects("Damage", LocalPlayer, player) then
+					skip = true
+				end
+				local char = not skip and player.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health <= 0 then
+					skip = true
+				end
+				if not skip then
+					local rig = OperatorPresenter.RigOf(player) or mercByOwner[player.UserId]
+					if rig and rig:IsDescendantOf(workspace) and not seenRigs[rig] then
+						local part, altPart = findHitZones(rig, CombatConfig.TargetPart, CombatConfig.FallbackPart)
+						if part then
+							seenRigs[rig] = true
+							table.insert(candidatesOut, {
+								part = part,
+								altPart = altPart,
+								rig = rig,
+								player = player,
+							})
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if CombatConfig.TargetBots and mercChildren then
+		for ownerId, child in pairs(mercByOwner) do
+			if not seenRigs[child] and ownerId ~= LocalPlayer.UserId and Players:GetPlayerByUserId(ownerId) == nil then
+				local hostile = (not CombatConfig.TeamCheck) or Hostility.AreTeamsHostile(myTeam, Hostility.TeamOfInstance(child))
+				if hostile then
+					local part, altPart = findHitZones(child, CombatConfig.TargetPart, CombatConfig.FallbackPart)
+					if part then
+						seenRigs[child] = true
+						table.insert(candidatesOut, {
+							part = part,
+							altPart = altPart,
+							rig = child,
+							player = nil,
+						})
+					end
+				end
+			end
+		end
+	end
+
+	if CombatConfig.TargetBots and okAgent and type(AgentManager) == "table" and type(AgentManager.AllAgents) == "function" then
+		for _, agent in ipairs(AgentManager.AllAgents()) do
+			local rig = agent._char2
+			if rig and rig:IsDescendantOf(workspace) and not agent._dead and not seenRigs[rig] and rig:GetAttribute("Dead") ~= true then
+				local hostile = (not CombatConfig.TeamCheck) or Hostility.AreTeamsHostile(myTeam, Hostility.TeamOfInstance(rig))
+				if hostile then
+					local part, altPart = findHitZones(rig, CombatConfig.TargetPart, CombatConfig.FallbackPart)
+					if part then
+						seenRigs[rig] = true
+						table.insert(candidatesOut, {
+							part = part,
+							altPart = altPart,
+							rig = rig,
+							player = nil,
+							agentVelocity = agent.Velocity,
+						})
+					end
+				end
+			end
+		end
+	end
+
+	if CombatConfig.TargetZombies and okZombie and type(ZombieHitClaim) == "table" and type(ZombieHitClaim.LiveRig) == "function" then
+		for child in pairs(zombieModels) do
+			if child:IsDescendantOf(workspace) then
+				if not seenRigs[child] and child:GetAttribute("ZombieDead") ~= true and child:GetAttribute("ZombieCorpseMade") ~= true then
+					local part = child:FindFirstChild(CombatConfig.TargetPart) or child:FindFirstChild(CombatConfig.FallbackPart) or child:FindFirstChild("Head")
+					if part and part:IsA("BasePart") and ZombieHitClaim.LiveRig(part) then
+						seenRigs[child] = true
+						table.insert(candidatesOut, {
+							part = part,
+							rig = child,
+							player = nil,
+						})
+					end
+				end
+			else
+				zombieModels[child] = nil
+			end
+		end
+	end
+
+	return candidatesOut
+end
+
+local function solveAimPosition(origin, targetPos, targetVel, bulletDef)
+	if not CombatConfig.Prediction or not bulletDef or (bulletDef.Speed or 0) <= 0 then
+		return targetPos
+	end
+	local speed = bulletDef.Speed
+	local acc = bulletDef.Acceleration or Vector3.zero
+	local t = (targetPos - origin).Magnitude / speed
+	for _ = 1, 5 do
+		local predicted = targetPos + targetVel * t - acc * (0.5 * t * t)
+		t = (predicted - origin).Magnitude / speed
+	end
+	return targetPos + targetVel * t - acc * (0.5 * t * t)
+end
+
+local function tryPartForEntry(cam, origin, aimCenterX, aimCenterY, maxDist, maxFovSq, part, entry, weaponSpec, bulletDef)
+	if not part then
+		return nil, math.huge
+	end
+	local pos = part.Position
+	local worldDist = (pos - origin).Magnitude
+	if worldDist > maxDist then
+		return nil, math.huge
+	end
+	if CombatConfig.UseFov and cam then
+		local sp, onScreen = cam:WorldToViewportPoint(pos)
+		if not onScreen or sp.Z <= 0 then
+			return nil, math.huge
+		end
+		local dx = sp.X - aimCenterX
+		local dy = sp.Y - aimCenterY
+		if dx * dx + dy * dy > maxFovSq then
+			return nil, math.huge
+		end
+	end
+	if CombatConfig.VisibleCheck and not isLineClear(origin, pos, entry.rig, weaponSpec, bulletDef) then
+		return nil, math.huge
+	end
+	return part, worldDist
+end
+
+local function collectValidTargets(origin, weaponSpec, bulletDef, candidates)
+	local cam = workspace.CurrentCamera
+	local aimCenterX, aimCenterY = 0, 0
+	if cam then
+		local vs = cam.ViewportSize
+		aimCenterX = vs.X * 0.5
+		aimCenterY = vs.Y * 0.5
+	end
+	local maxDist = math.min((bulletDef and bulletDef.MaxDistance) or CombatConfig.MaxDistance, CombatConfig.MaxDistance)
+	local maxFovSq = CombatConfig.FovRadius * CombatConfig.FovRadius
+	local needVelocity = CombatConfig.Prediction and bulletDef and (bulletDef.Speed or 0) > 0
+	local valid = {}
+
+	for _, entry in ipairs(candidates) do
+		local chosenPart, score = tryPartForEntry(cam, origin, aimCenterX, aimCenterY, maxDist, maxFovSq, entry.part, entry, weaponSpec, bulletDef)
+		if not chosenPart and entry.altPart then
+			chosenPart, score = tryPartForEntry(cam, origin, aimCenterX, aimCenterY, maxDist, maxFovSq, entry.altPart, entry, weaponSpec, bulletDef)
+		end
+		if chosenPart then
+			table.insert(valid, {
+				part = chosenPart,
+				rig = entry.rig,
+				player = entry.player,
+				velocity = if needVelocity then (entry.agentVelocity or getRigVelocity(entry.player, entry.rig, chosenPart)) else Vector3.zero,
+				score = score,
+			})
+		end
+	end
+
+	if #valid > 1 then
+		table.sort(valid, function(a, b)
+			return a.score < b.score
+		end)
+	end
+
+	return valid
+end
+
+local function computeDirForTarget(target, eyePos, muzzlePos, rayParams, bulletDef)
+	local aimPos = solveAimPosition(muzzlePos, target.part.Position, target.velocity, bulletDef)
+	local directDir = aimPos - muzzlePos
+	if directDir.Magnitude < 1e-4 then
+		return nil
+	end
+	local directUnit = directDir.Unit
+	local realOrigin = simHeadSight(eyePos, muzzlePos, directUnit, rayParams)
+	if realOrigin == eyePos then
+		local aimPosEye = solveAimPosition(eyePos, target.part.Position, target.velocity, bulletDef)
+		local passed = solvePassedDirForEye(eyePos, muzzlePos, aimPosEye)
+		if passed then
+			return passed
+		end
+	end
+	return directUnit
+end
+
+local function computeRageDirections(weaponId, eyePos, fireDir, muzzleCFrame, maxTargets)
+	local spec = WeaponCartridge.SpecFor(LocalPlayer, weaponId)
+	if not spec or spec.CastMode == "Melee" or not spec.Projectile then
+		return {}
+	end
+	local bulletDef = BulletDefs[spec.Projectile]
+	if not bulletDef or bulletDef.GrenadeLaunch then
+		return {}
+	end
+
+	local rayParams = getCachedProjectileParams()
+	local muzzlePos = resolveMuzzle(eyePos, muzzleCFrame, rayParams)
+	local candidates = collectCandidates()
+
+	local targets = collectValidTargets(muzzlePos, spec, bulletDef, candidates)
+	if #targets == 0 and (muzzlePos - eyePos).Magnitude > 0.05 then
+		targets = collectValidTargets(eyePos, spec, bulletDef, candidates)
+	end
+
+	local dirs = {}
+	local limit = if maxTargets and maxTargets > 0 then math.min(maxTargets, #targets) else #targets
+	for i = 1, limit do
+		local dir = computeDirForTarget(targets[i], eyePos, muzzlePos, rayParams, bulletDef)
+		if dir then
+			table.insert(dirs, dir)
+		end
+	end
+	return dirs
+end
+
+local combatHookedFns = {}
+local rageShotDepth = 0
+
+local origRandomCone
+origRandomCone = safeHookFn(SpreadUtil.RandomConeDirection, function(dir, deg)
+	if rageShotDepth > 0 and CombatConfig.ZeroSpread then
+		return dir.Unit
+	end
+	return origRandomCone(dir, deg)
+end, combatHookedFns)
+
+local origApplyRecoil
+if type(GunController.ApplyRecoil) == "function" then
+	origApplyRecoil = safeHookFn(GunController.ApplyRecoil, function(...)
+		if CombatConfig.Enabled and CombatConfig.NoRecoil then
+			return
+		end
+		return origApplyRecoil(...)
+	end, combatHookedFns)
+end
+
+local origScriptedRecoil
+if type(GunController._FireScriptedRecoil) == "function" then
+	origScriptedRecoil = safeHookFn(GunController._FireScriptedRecoil, function(...)
+		if CombatConfig.Enabled and CombatConfig.NoRecoil then
+			return
+		end
+		return origScriptedRecoil(...)
+	end, combatHookedFns)
+end
+
+local origDischarge
+origDischarge = safeHookFn(BulletController.Discharge, function(self, weaponId, eyePos, fireDir, muzzleCFrame)
+	if not CombatConfig.Enabled then
+		return origDischarge(self, weaponId, eyePos, fireDir, muzzleCFrame)
+	end
+	local ok, dirs = pcall(computeRageDirections, weaponId, eyePos, fireDir, muzzleCFrame, 1)
+	local newDir = ok and dirs and dirs[1]
+	if newDir then
+		rageShotDepth += 1
+		local runOk, err = pcall(origDischarge, self, weaponId, eyePos, newDir, muzzleCFrame)
+		rageShotDepth -= 1
+		if not runOk then
+			error(err)
+		end
+		return
+	end
+	return origDischarge(self, weaponId, eyePos, fireDir, muzzleCFrame)
+end, combatHookedFns)
+
+local nextAutoShotAt = 0
+local hbConn = RunService.Heartbeat:Connect(function()
+	if not CombatConfig.Enabled or not CombatConfig.AutoFire then
+		return
+	end
+	local now = os.clock()
+	if now < nextAutoShotAt then
+		return
+	end
+	local char = LocalPlayer and LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then
+		return
+	end
+	local weaponId = LocalPlayer:GetAttribute("CurrentWeapon")
+	if typeof(weaponId) ~= "string" or weaponId == "" then
+		return
+	end
+	local weaponDef = Weapons[weaponId]
+	local fireRate = (weaponDef and weaponDef.FireRate) or 600
+	local delaySec = math.max(CombatConfig.MinFireDelay, 60 / math.max(fireRate, 60))
+
+	local okEye, eyePos = pcall(CameraPOV.GetEyePosition)
+	if not okEye or typeof(eyePos) ~= "Vector3" then
+		return
+	end
+	local okMuz, muzzleCF = pcall(GunController.GetActiveProjectileMuzzleWorldCFrame, GunController)
+	local validMuzzle = if okMuz and typeof(muzzleCF) == "CFrame" then muzzleCF else nil
+	local okDirs, dirs = pcall(computeRageDirections, weaponId, eyePos, Vector3.new(0, 0, -1), validMuzzle, CombatConfig.MaxTargetsPerTick)
+	if okDirs and type(dirs) == "table" and #dirs > 0 then
+		nextAutoShotAt = now + delaySec
+		rageShotDepth += 1
+		for _, dir in ipairs(dirs) do
+			pcall(origDischarge, BulletController, weaponId, eyePos, dir, validMuzzle)
+		end
+		rageShotDepth -= 1
+	end
+end)
+
+-- ==========================================
+-- RAYFIELD WINDOW & CONTROLS
+-- ==========================================
+local Window = Rayfield:CreateWindow({
+	Name = "TTK Hub | Bypass & Combat",
+	LoadingTitle = "TTK Hub",
+	LoadingSubtitle = "Rayfield UI",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "TTK_Rayfield_Config",
+		FileName = "MainConfig",
+	},
+	KeySystem = false,
+})
+
+local MainTab = Window:CreateTab("Main", 4483362458)
+local TargetTab = Window:CreateTab("Targets & Tuning", 4483362458)
+
+MainTab:CreateSection("Security / Bypass")
+
+local bypassToggle
+bypassToggle = MainTab:CreateToggle({
+	Name = "Bypass",
+	CurrentValue = false,
+	Flag = "BypassToggle",
+	Callback = function(Value)
+		local ok = setBypassState(Value)
+		if Value and not ok then
+			bypassToggle:Set(false)
+			Rayfield:Notify({
+				Title = "Bypass Gagal",
+				Content = "Cek console/warn untuk detail validasi atau hook.",
+				Duration = 4,
+			})
+		else
+			Rayfield:Notify({
+				Title = "Bypass",
+				Content = Value and "Bypass diaktifkan." or "Bypass dinonaktifkan.",
+				Duration = 2.5,
+			})
+		end
+	end,
+})
+
+MainTab:CreateSection("Combat / Ragebot")
+
+local enabledToggle
+enabledToggle = MainTab:CreateToggle({
+	Name = "Combat Enabled",
+	CurrentValue = CombatConfig.Enabled,
+	Flag = "CombatEnabled",
+	Callback = function(Value)
+		CombatConfig.Enabled = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "Auto Fire",
+	CurrentValue = CombatConfig.AutoFire,
+	Flag = "AutoFire",
+	Callback = function(Value)
+		CombatConfig.AutoFire = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "Zero Spread",
+	CurrentValue = CombatConfig.ZeroSpread,
+	Flag = "ZeroSpread",
+	Callback = function(Value)
+		CombatConfig.ZeroSpread = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "No Recoil",
+	CurrentValue = CombatConfig.NoRecoil,
+	Flag = "NoRecoil",
+	Callback = function(Value)
+		CombatConfig.NoRecoil = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "Prediction",
+	CurrentValue = CombatConfig.Prediction,
+	Flag = "Prediction",
+	Callback = function(Value)
+		CombatConfig.Prediction = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "Visible Check",
+	CurrentValue = CombatConfig.VisibleCheck,
+	Flag = "VisibleCheck",
+	Callback = function(Value)
+		CombatConfig.VisibleCheck = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "Penetration Check",
+	CurrentValue = CombatConfig.PenetrationCheck,
+	Flag = "PenetrationCheck",
+	Callback = function(Value)
+		CombatConfig.PenetrationCheck = Value
+	end,
+})
+
+MainTab:CreateToggle({
+	Name = "Team Check",
+	CurrentValue = CombatConfig.TeamCheck,
+	Flag = "TeamCheck",
+	Callback = function(Value)
+		CombatConfig.TeamCheck = Value
+	end,
+})
+
+TargetTab:CreateSection("Target Filters")
+
+TargetTab:CreateToggle({
+	Name = "Target Players",
+	CurrentValue = CombatConfig.TargetPlayers,
+	Flag = "TargetPlayers",
+	Callback = function(Value)
+		CombatConfig.TargetPlayers = Value
+	end,
+})
+
+TargetTab:CreateToggle({
+	Name = "Target Bots",
+	CurrentValue = CombatConfig.TargetBots,
+	Flag = "TargetBots",
+	Callback = function(Value)
+		CombatConfig.TargetBots = Value
+	end,
+})
+
+TargetTab:CreateToggle({
+	Name = "Target Zombies",
+	CurrentValue = CombatConfig.TargetZombies,
+	Flag = "TargetZombies",
+	Callback = function(Value)
+		CombatConfig.TargetZombies = Value
+	end,
+})
+
+TargetTab:CreateDropdown({
+	Name = "Priority Target Part",
+	Options = { "Head", "UpperTorso", "HumanoidRootPart" },
+	CurrentOption = { CombatConfig.TargetPart },
+	MultipleOptions = false,
+	Flag = "TargetPart",
+	Callback = function(Option)
+		local picked = if type(Option) == "table" then Option[1] else Option
+		if type(picked) == "string" then
+			CombatConfig.TargetPart = picked
+		end
+	end,
+})
+
+TargetTab:CreateSection("FOV & Limits")
+
+TargetTab:CreateToggle({
+	Name = "Use FOV",
+	CurrentValue = CombatConfig.UseFov,
+	Flag = "UseFov",
+	Callback = function(Value)
+		CombatConfig.UseFov = Value
+	end,
+})
+
+TargetTab:CreateSlider({
+	Name = "FOV Radius",
+	Range = { 30, 800 },
+	Increment = 10,
+	Suffix = "px",
+	CurrentValue = CombatConfig.FovRadius,
+	Flag = "FovRadius",
+	Callback = function(Value)
+		CombatConfig.FovRadius = Value
+	end,
+})
+
+TargetTab:CreateSlider({
+	Name = "Max Distance",
+	Range = { 50, 2000 },
+	Increment = 25,
+	Suffix = "m",
+	CurrentValue = CombatConfig.MaxDistance,
+	Flag = "MaxDistance",
+	Callback = function(Value)
+		CombatConfig.MaxDistance = Value
+	end,
+})
+
+TargetTab:CreateSlider({
+	Name = "Max Targets Per Tick",
+	Range = { 1, 6 },
+	Increment = 1,
+	Suffix = "",
+	CurrentValue = CombatConfig.MaxTargetsPerTick,
+	Flag = "MaxTargetsPerTick",
+	Callback = function(Value)
+		CombatConfig.MaxTargetsPerTick = Value
+	end,
+})
+
+TargetTab:CreateSlider({
+	Name = "Min Fire Delay",
+	Range = { 0.01, 0.5 },
+	Increment = 0.01,
+	Suffix = "s",
+	CurrentValue = CombatConfig.MinFireDelay,
+	Flag = "MinFireDelay",
+	Callback = function(Value)
+		CombatConfig.MinFireDelay = Value
+	end,
+})
+
+local inputConn = UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then
+		return
+	end
+	if input.KeyCode == CombatConfig.ToggleKey then
+		CombatConfig.Enabled = not CombatConfig.Enabled
+		if enabledToggle then
+			enabledToggle:Set(CombatConfig.Enabled)
+		end
+	end
+end)
+
+genv.__ttk_rb_unload = function()
+	CombatConfig.Enabled = false
+	if hbConn then
+		pcall(function()
+			hbConn:Disconnect()
+		end)
+		hbConn = nil
+	end
+	if wsAddedConn then
+		pcall(function()
+			wsAddedConn:Disconnect()
+		end)
+		wsAddedConn = nil
+	end
+	if wsRemovedConn then
+		pcall(function()
+			wsRemovedConn:Disconnect()
+		end)
+		wsRemovedConn = nil
+	end
+	if inputConn then
+		pcall(function()
+			inputConn:Disconnect()
+		end)
+		inputConn = nil
+	end
+	unhookBucket(combatHookedFns)
+	genv.__ttk_rb_unload = nil
+end
