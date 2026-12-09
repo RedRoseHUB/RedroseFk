@@ -1,0 +1,1582 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+
+-- Load Rayfield UI
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHUB | Farm, ESP & Aimbot",
+	LoadingTitle = "Loading RedroseHUB...",
+	LoadingSubtitle = "Auto Farm • Red Dot ESP • Instant Aimbot • Save TP & CFly",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "RedroseHUB_FarmAimbot",
+		FileName = "Config",
+	},
+	KeySystem = false,
+})
+
+local MainTab = Window:CreateTab("Auto Farm", 4483362458)
+local CombatTab = Window:CreateTab("ESP & Aimbot", 4483345998)
+local TeleportTab = Window:CreateTab("Teleport", 4483345998)
+local SettingsTab = Window:CreateTab("Settings", 4483345998)
+
+-- ==========================================
+-- State & Runtime
+-- ==========================================
+local State = {
+	-- Auto Farm
+	FarmEnabled = false,
+	PositionMode = "Above", -- "Above" | "Under" | "Orbit" | "Behind"
+	TargetMode = "Target", -- "Target" | "RandomPlayer" | "RandomArea"
+	SelectedPlayerName = "",
+	TargetQuery = "",
+	HeightOffset = 6,
+	BehindDistance = 5,
+	OrbitRadius = 7,
+	OrbitSpeed = 3.5,
+	FollowSpeed = 18,
+	AreaCenter = Vector3.new(0, 15, 0),
+	AreaSize = Vector3.new(140, 20, 140),
+	RandomInterval = 3.5,
+
+	-- ESP Red Dot
+	EspEnabled = false,
+	EspIncludeTeam = true,
+	EspDotSize = 10,
+
+	-- Aimbot & Static FOV (No Smoothness / Instant Lock)
+	AimbotEnabled = false,
+	AimPartMode = "Head", -- "Head" | "BodyPart"
+	AimbotIncludeTeam = false,
+	WallCheckEnabled = true,
+	DeadCheckEnabled = true,
+	FovEnabled = true,
+	FovRadius = 130,
+
+	-- FullBring (Loop)
+	FullBringEnabled = false,
+	FullBringTargetMode = "AllPlayers", -- "AllPlayers" | "SelectedTarget"
+	FullBringDistance = 6,
+	FullBringRadius = 120,
+
+	-- Save Teleport & Quick TP
+	SpotNameInput = "",
+	SelectedSpotName = "",
+	QuickTpOnSelect = false,
+
+	-- CFly & Mini Toggle
+	CflyEnabled = false,
+	CflySpeed = 45,
+	ShowMiniCfly = true,
+
+	-- Loop WalkSpeed, HipHeight & No Fog
+	LoopWalkSpeedEnabled = false,
+	WalkSpeedValue = 28,
+	HipHeightEnabled = false,
+	HipHeightValue = 2,
+	NoFogEnabled = false,
+}
+
+local Runtime = {
+	FarmConn = nil :: RBXScriptConnection?,
+	CombatConn = nil :: RBXScriptConnection?,
+	CoordConn = nil :: RBXScriptConnection?,
+	CflyConn = nil :: RBXScriptConnection?,
+	RandomPlayer = nil :: Player?,
+	RandomPoint = nil :: Vector3?,
+	NextRandomTick = 0,
+	OrbitAngle = 0,
+	PlayerMap = {} :: { [string]: Player },
+	EspDots = {} :: { [Player]: Frame },
+	SavedSpots = {} :: { [string]: CFrame },
+	SpotOrder = {} :: { string },
+	CflyToggleUI = nil :: any,
+	MiniCflyBtn = nil :: TextButton?,
+	DefaultWalkSpeed = 16,
+	DefaultHipHeight = 2,
+	SavedFogStart = Lighting.FogStart,
+	SavedFogEnd = Lighting.FogEnd,
+	SavedFogColor = Lighting.FogColor,
+	SavedAtmosphereDensity = {} :: { [Atmosphere]: number },
+}
+
+-- ==========================================
+-- Overlay UI: ESP Red Dot, Static FOV & Draggable Mini CFly
+-- ==========================================
+local OverlayGui = Instance.new("ScreenGui")
+OverlayGui.Name = "RedroseOverlayGui"
+OverlayGui.ResetOnSpawn = false
+OverlayGui.IgnoreGuiInset = true
+OverlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+OverlayGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local FovCircle = Instance.new("Frame")
+FovCircle.Name = "StaticFovCircle"
+FovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+FovCircle.Position = UDim2.fromScale(0.5, 0.5)
+FovCircle.Size = UDim2.fromOffset(State.FovRadius * 2, State.FovRadius * 2)
+FovCircle.BackgroundTransparency = 1
+FovCircle.Visible = State.FovEnabled
+FovCircle.Parent = OverlayGui
+
+local FovCorner = Instance.new("UICorner")
+FovCorner.CornerRadius = UDim.new(1, 0)
+FovCorner.Parent = FovCircle
+
+local FovStroke = Instance.new("UIStroke")
+FovStroke.Color = Color3.fromRGB(255, 70, 70)
+FovStroke.Thickness = 2
+FovStroke.Transparency = 0.2
+FovStroke.Parent = FovCircle
+
+local MiniCflyBtn = Instance.new("TextButton")
+MiniCflyBtn.Name = "MiniCflyToggle"
+MiniCflyBtn.AnchorPoint = Vector2.new(0, 0)
+MiniCflyBtn.Position = UDim2.fromOffset(1050, 260)
+MiniCflyBtn.Size = UDim2.fromOffset(96, 38)
+MiniCflyBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+MiniCflyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MiniCflyBtn.Font = Enum.Font.GothamBold
+MiniCflyBtn.TextSize = 13
+MiniCflyBtn.Text = "CFly: OFF"
+MiniCflyBtn.Visible = State.ShowMiniCfly
+MiniCflyBtn.Active = true
+MiniCflyBtn.Parent = OverlayGui
+Runtime.MiniCflyBtn = MiniCflyBtn
+
+task.defer(function()
+	Camera = workspace.CurrentCamera
+	if Camera then
+		local vp = Camera.ViewportSize
+		MiniCflyBtn.Position = UDim2.fromOffset(math.max(12, vp.X - 112), math.max(12, math.floor(vp.Y * 0.45)))
+	end
+end)
+
+local MiniCorner = Instance.new("UICorner")
+MiniCorner.CornerRadius = UDim.new(0, 10)
+MiniCorner.Parent = MiniCflyBtn
+
+local MiniStroke = Instance.new("UIStroke")
+MiniStroke.Color = Color3.fromRGB(255, 85, 85)
+MiniStroke.Thickness = 1.5
+MiniStroke.Transparency = 0.2
+MiniStroke.Parent = MiniCflyBtn
+
+local function updateMiniCflyVisual()
+	if not Runtime.MiniCflyBtn then
+		return
+	end
+	Runtime.MiniCflyBtn.Visible = State.ShowMiniCfly
+	if State.CflyEnabled then
+		Runtime.MiniCflyBtn.Text = "CFly: ON"
+		Runtime.MiniCflyBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 85)
+		MiniStroke.Color = Color3.fromRGB(120, 255, 170)
+	else
+		Runtime.MiniCflyBtn.Text = "CFly: OFF"
+		Runtime.MiniCflyBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+		MiniStroke.Color = Color3.fromRGB(255, 85, 85)
+	end
+end
+
+local function updateFovVisual()
+	local diameter = State.FovRadius * 2
+	FovCircle.Size = UDim2.fromOffset(diameter, diameter)
+	FovCircle.Position = UDim2.fromScale(0.5, 0.5)
+	FovCircle.Visible = State.FovEnabled
+end
+
+local function createRedDot(plr: Player): Frame
+	local dot = Instance.new("Frame")
+	dot.Name = "RedDot_" .. plr.Name
+	dot.AnchorPoint = Vector2.new(0.5, 0.5)
+	dot.Size = UDim2.fromOffset(State.EspDotSize, State.EspDotSize)
+	dot.BackgroundColor3 = Color3.fromRGB(255, 45, 45)
+	dot.BorderSizePixel = 0
+	dot.Visible = false
+	dot.Parent = OverlayGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = dot
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Thickness = 1
+	stroke.Transparency = 0.25
+	stroke.Parent = dot
+
+	return dot
+end
+
+local function removeRedDot(plr: Player)
+	local dot = Runtime.EspDots[plr]
+	if dot then
+		dot:Destroy()
+		Runtime.EspDots[plr] = nil
+	end
+end
+
+local function clearAllRedDots()
+	for plr, dot in pairs(Runtime.EspDots) do
+		if dot then
+			dot:Destroy()
+		end
+		Runtime.EspDots[plr] = nil
+	end
+end
+
+-- ==========================================
+-- Helper Functions (Dead Check, Wall Check, TP, CFly, Movement & NoFog)
+-- ==========================================
+local function getRoot(character: Model?): BasePart?
+	if not character then
+		return nil
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		return root
+	end
+	return nil
+end
+
+local function isAlive(character: Model?, strictDeadCheck: boolean?): boolean
+	if not character or not character.Parent then
+		return false
+	end
+	if not character:IsDescendantOf(workspace) then
+		return false
+	end
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return false
+	end
+	local checkDead = (strictDeadCheck == nil) and true or strictDeadCheck
+	if checkDead then
+		if hum.Health <= 0 or hum.MaxHealth <= 0 then
+			return false
+		end
+		local okState, state = pcall(function()
+			return hum:GetState()
+		end)
+		if okState and state == Enum.HumanoidStateType.Dead then
+			return false
+		end
+	end
+	return getRoot(character) ~= nil
+end
+
+local function formatCoords(pos: Vector3): string
+	return string.format("X: %.1f | Y: %.1f | Z: %.1f", pos.X, pos.Y, pos.Z)
+end
+
+local function teleportToCFrame(cf: CFrame)
+	local root = getRoot(LocalPlayer.Character)
+	if not root then
+		Rayfield:Notify({
+			Title = "Teleport Failed",
+			Content = "Karakter / HumanoidRootPart belum siap.",
+			Duration = 2.5,
+		})
+		return
+	end
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.CFrame = cf + Vector3.new(0, 1.5, 0)
+end
+
+local function captureCharacterDefaults(character: Model?)
+	if not character then
+		return
+	end
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		Runtime.DefaultWalkSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		Runtime.DefaultHipHeight = hum.HipHeight
+	end
+end
+
+local function applyCharacterMovement()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return
+	end
+
+	if State.LoopWalkSpeedEnabled then
+		pcall(function()
+			hum.WalkSpeed = State.WalkSpeedValue
+		end)
+	end
+
+	if State.HipHeightEnabled then
+		pcall(function()
+			hum.HipHeight = State.HipHeightValue
+		end)
+	end
+end
+
+local function restoreCharacterMovement(restoreSpeed: boolean, restoreHip: boolean)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return
+	end
+
+	pcall(function()
+		if restoreSpeed then
+			hum.WalkSpeed = Runtime.DefaultWalkSpeed
+		end
+		if restoreHip then
+			hum.HipHeight = Runtime.DefaultHipHeight
+		end
+	end)
+end
+
+local function setNoFog(enabled: boolean)
+	State.NoFogEnabled = enabled
+	if enabled then
+		Runtime.SavedFogStart = Lighting.FogStart
+		Runtime.SavedFogEnd = Lighting.FogEnd
+		Runtime.SavedFogColor = Lighting.FogColor
+		table.clear(Runtime.SavedAtmosphereDensity)
+
+		pcall(function()
+			Lighting.FogStart = 1e6
+			Lighting.FogEnd = 1e6
+			for _, desc in ipairs(Lighting:GetDescendants()) do
+				if desc:IsA("Atmosphere") then
+					Runtime.SavedAtmosphereDensity[desc] = desc.Density
+					desc.Density = 0
+				end
+			end
+		end)
+	else
+		pcall(function()
+			Lighting.FogStart = Runtime.SavedFogStart
+			Lighting.FogEnd = Runtime.SavedFogEnd
+			Lighting.FogColor = Runtime.SavedFogColor
+			for atm, density in pairs(Runtime.SavedAtmosphereDensity) do
+				if atm and atm.Parent then
+					atm.Density = density
+				end
+			end
+			table.clear(Runtime.SavedAtmosphereDensity)
+		end)
+	end
+end
+
+local function setCfly(enabled: boolean, syncUi: boolean?)
+	State.CflyEnabled = enabled
+	if Runtime.CflyConn then
+		Runtime.CflyConn:Disconnect()
+		Runtime.CflyConn = nil
+	end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function()
+			hum.PlatformStand = false
+		end)
+	end
+	if syncUi ~= false and Runtime.CflyToggleUI and Runtime.CflyToggleUI.Set then
+		pcall(function()
+			Runtime.CflyToggleUI:Set(enabled)
+		end)
+	end
+	updateMiniCflyVisual()
+	if not enabled then
+		return
+	end
+	Runtime.CflyConn = RunService.RenderStepped:Connect(function(dt: number)
+		if not State.CflyEnabled then
+			return
+		end
+		local activeChar = LocalPlayer.Character
+		local activeHum = activeChar and activeChar:FindFirstChildOfClass("Humanoid")
+		local root = getRoot(activeChar)
+		Camera = workspace.CurrentCamera
+		if not activeChar or not activeHum or not root or not Camera or not isAlive(activeChar, true) then
+			return
+		end
+		pcall(function()
+			activeHum.PlatformStand = true
+		end)
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		local moveDir = activeHum.MoveDirection
+		if moveDir.Magnitude > 1e-4 then
+			local camCF = Camera.CFrame
+			local flatLook = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+			local flatRight = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
+			flatLook = flatLook.Magnitude > 1e-4 and flatLook.Unit or Vector3.new(0, 0, -1)
+			flatRight = flatRight.Magnitude > 1e-4 and flatRight.Unit or Vector3.new(1, 0, 0)
+			local forwardAmt = moveDir:Dot(flatLook)
+			local rightAmt = moveDir:Dot(flatRight)
+			local flyDir = (camCF.LookVector * forwardAmt) + (flatRight * rightAmt)
+			if flyDir.Magnitude > 1e-4 then
+				flyDir = flyDir.Unit
+				local deltaPos = flyDir * State.CflySpeed * math.min(dt, 0.1)
+				root.CFrame = CFrame.lookAt(root.Position + deltaPos, root.Position + deltaPos + camCF.LookVector)
+				return
+			end
+		end
+		root.CFrame = CFrame.lookAt(root.Position, root.Position + Camera.CFrame.LookVector)
+	end)
+end
+
+-- Drag & Tap Logic untuk Mini CFly Button
+do
+	local dragging = false
+	local movedPastThreshold = false
+	local activeInput: InputObject? = nil
+	local dragStartPos = Vector2.zero
+	local buttonStartPos = Vector2.zero
+	local DRAG_THRESHOLD = 6
+
+	local function clampToViewport(pos: Vector2): Vector2
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local size = MiniCflyBtn.AbsoluteSize
+		local maxX = math.max(0, vp.X - size.X)
+		local maxY = math.max(0, vp.Y - size.Y)
+		return Vector2.new(
+			math.clamp(pos.X, 0, maxX),
+			math.clamp(pos.Y, 0, maxY)
+		)
+	end
+
+	MiniCflyBtn.InputBegan:Connect(function(input: InputObject)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			movedPastThreshold = false
+			activeInput = input
+			dragStartPos = Vector2.new(input.Position.X, input.Position.Y)
+			buttonStartPos = MiniCflyBtn.AbsolutePosition
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input: InputObject)
+		if not dragging or input ~= activeInput then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+			local curPos = Vector2.new(input.Position.X, input.Position.Y)
+			local delta = curPos - dragStartPos
+			if delta.Magnitude >= DRAG_THRESHOLD then
+				movedPastThreshold = true
+			end
+			if movedPastThreshold then
+				local clamped = clampToViewport(buttonStartPos + delta)
+				MiniCflyBtn.Position = UDim2.fromOffset(clamped.X, clamped.Y)
+			end
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input: InputObject)
+		if not dragging or input ~= activeInput then
+			return
+		end
+		local wasTap = not movedPastThreshold
+		dragging = false
+		activeInput = nil
+		movedPastThreshold = false
+		if wasTap then
+			setCfly(not State.CflyEnabled, true)
+		end
+	end)
+end
+
+local function isTeammate(plr: Player): boolean
+	if LocalPlayer.Neutral or plr.Neutral then
+		return false
+	end
+	if LocalPlayer.Team and plr.Team then
+		return LocalPlayer.Team == plr.Team
+	end
+	return false
+end
+
+local function getAimPart(character: Model?): BasePart?
+	if not character then
+		return nil
+	end
+	if State.AimPartMode == "Head" then
+		local head = character:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			return head
+		end
+	end
+	local bodyCandidates = { "HumanoidRootPart", "UpperTorso", "Torso", "LowerTorso" }
+	for _, partName in ipairs(bodyCandidates) do
+		local part = character:FindFirstChild(partName)
+		if part and part:IsA("BasePart") then
+			return part
+		end
+	end
+	return getRoot(character)
+end
+
+local function hasLineOfSight(originPos: Vector3, targetPart: BasePart, targetCharacter: Model): boolean
+	if not State.WallCheckEnabled then
+		return true
+	end
+	local direction = targetPart.Position - originPos
+	local distance = direction.Magnitude
+	if distance <= 1e-4 then
+		return true
+	end
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.IgnoreWater = true
+	local ignoreList = {}
+	if LocalPlayer.Character then
+		table.insert(ignoreList, LocalPlayer.Character)
+	end
+	if Camera then
+		table.insert(ignoreList, Camera)
+	end
+	rayParams.FilterDescendantsInstances = ignoreList
+	local currentOrigin = originPos
+	local remainingDist = distance
+	local unitDir = direction.Unit
+	for _ = 1, 6 do
+		local result = workspace:Raycast(currentOrigin, unitDir * remainingDist, rayParams)
+		if not result then
+			return true
+		end
+		local hitInst = result.Instance
+		if hitInst and hitInst:IsDescendantOf(targetCharacter) then
+			return true
+		end
+		if hitInst and hitInst:IsA("BasePart") and (hitInst.Transparency >= 0.95 or not hitInst.CanCollide) then
+			table.insert(ignoreList, hitInst)
+			rayParams.FilterDescendantsInstances = ignoreList
+			local step = (result.Position - currentOrigin).Magnitude + 0.05
+			currentOrigin = result.Position + unitDir * 0.05
+			remainingDist = math.max(0, remainingDist - step)
+			if remainingDist <= 0.05 then
+				return true
+			end
+		else
+			return false
+		end
+	end
+	return false
+end
+
+local function formatPlayerLabel(plr: Player): string
+	if plr.DisplayName ~= plr.Name then
+		return string.format("%s (@%s)", plr.DisplayName, plr.Name)
+	end
+	return plr.Name
+end
+
+local function buildPlayerOptions(): { string }
+	table.clear(Runtime.PlayerMap)
+	local options = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local label = formatPlayerLabel(plr)
+			Runtime.PlayerMap[label] = plr
+			table.insert(options, label)
+		end
+	end
+	if #options == 0 then
+		table.insert(options, "No Other Players")
+	end
+	return options
+end
+
+local function findTargetPlayer(): Player?
+	if State.SelectedPlayerName ~= "" then
+		local direct = Players:FindFirstChild(State.SelectedPlayerName)
+		if direct and direct:IsA("Player") and direct ~= LocalPlayer then
+			return direct
+		end
+	end
+	local q = string.lower((string.gsub(State.TargetQuery, "^%s*(.-)%s*$", "%1")))
+	if q == "" then
+		return nil
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			if string.lower(plr.Name) == q or string.lower(plr.DisplayName) == q then
+				return plr
+			end
+		end
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			if string.find(string.lower(plr.Name), q, 1, true)
+				or string.find(string.lower(plr.DisplayName), q, 1, true)
+			then
+				return plr
+			end
+		end
+	end
+	return nil
+end
+
+local function pickRandomPlayer(): Player?
+	local list = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and isAlive(plr.Character, true) then
+			table.insert(list, plr)
+		end
+	end
+	if #list == 0 then
+		return nil
+	end
+	return list[math.random(1, #list)]
+end
+
+local function pickRandomAreaPoint(): Vector3
+	local rx = (math.random() - 0.5) * State.AreaSize.X
+	local ry = (math.random() - 0.5) * State.AreaSize.Y
+	local rz = (math.random() - 0.5) * State.AreaSize.Z
+	return State.AreaCenter + Vector3.new(rx, ry, rz)
+end
+
+local function resolveAnchorCFrame(now: number): CFrame?
+	if State.TargetMode == "Target" then
+		local plr = findTargetPlayer()
+		if plr and isAlive(plr.Character, true) then
+			local root = getRoot(plr.Character)
+			return root and root.CFrame or nil
+		end
+		return nil
+	elseif State.TargetMode == "RandomPlayer" then
+		local expired = (not Runtime.RandomPlayer)
+			or (not isAlive(Runtime.RandomPlayer.Character, true))
+			or (now >= Runtime.NextRandomTick)
+		if expired then
+			Runtime.RandomPlayer = pickRandomPlayer()
+			Runtime.NextRandomTick = now + State.RandomInterval
+		end
+		if Runtime.RandomPlayer and isAlive(Runtime.RandomPlayer.Character, true) then
+			local root = getRoot(Runtime.RandomPlayer.Character)
+			return root and root.CFrame or nil
+		end
+		return nil
+	elseif State.TargetMode == "RandomArea" then
+		if (not Runtime.RandomPoint) or (now >= Runtime.NextRandomTick) then
+			Runtime.RandomPoint = pickRandomAreaPoint()
+			Runtime.NextRandomTick = now + State.RandomInterval
+		end
+		if Runtime.RandomPoint then
+			return CFrame.new(Runtime.RandomPoint)
+		end
+		return nil
+	end
+	return nil
+end
+
+local function computeDesiredCFrame(anchorCF: CFrame, dt: number): CFrame
+	local pos = anchorCF.Position
+	if State.PositionMode == "Above" then
+		local desiredPos = pos + Vector3.new(0, math.abs(State.HeightOffset), 0)
+		return CFrame.lookAt(desiredPos, pos)
+	elseif State.PositionMode == "Under" then
+		local desiredPos = pos - Vector3.new(0, math.abs(State.HeightOffset), 0)
+		return CFrame.lookAt(desiredPos, pos)
+	elseif State.PositionMode == "Behind" then
+		local look = anchorCF.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		flat = flat.Magnitude > 1e-4 and flat.Unit or Vector3.new(0, 0, -1)
+		local desiredPos = pos - flat * State.BehindDistance
+		return CFrame.lookAt(desiredPos, pos)
+	elseif State.PositionMode == "Orbit" then
+		Runtime.OrbitAngle = (Runtime.OrbitAngle + State.OrbitSpeed * dt) % (math.pi * 2)
+		local ox = math.cos(Runtime.OrbitAngle) * State.OrbitRadius
+		local oz = math.sin(Runtime.OrbitAngle) * State.OrbitRadius
+		local desiredPos = pos + Vector3.new(ox, 0, oz)
+		return CFrame.lookAt(desiredPos, pos)
+	end
+	return CFrame.lookAt(pos + Vector3.new(0, State.HeightOffset, 0), pos)
+end
+
+local function updateFullBringLoop()
+	if not State.FullBringEnabled then
+		return
+	end
+	local myRoot = getRoot(LocalPlayer.Character)
+	if not myRoot then
+		return
+	end
+
+	local bringCF = myRoot.CFrame * CFrame.new(0, 0, -math.max(2, State.FullBringDistance))
+	local selectedPlr = findTargetPlayer()
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local shouldBring = (State.FullBringTargetMode == "AllPlayers") or (selectedPlr and plr == selectedPlr)
+			if shouldBring and isAlive(plr.Character, State.DeadCheckEnabled) then
+				local targetRoot = getRoot(plr.Character)
+				if targetRoot then
+					local dist = (targetRoot.Position - myRoot.Position).Magnitude
+					if dist <= State.FullBringRadius then
+						pcall(function()
+							targetRoot.Anchored = false
+							targetRoot.AssemblyLinearVelocity = Vector3.zero
+							targetRoot.AssemblyAngularVelocity = Vector3.zero
+							targetRoot.CFrame = bringCF
+						end)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function setAutoFarm(enabled: boolean)
+	State.FarmEnabled = enabled
+	if Runtime.FarmConn then
+		Runtime.FarmConn:Disconnect()
+		Runtime.FarmConn = nil
+	end
+	if not enabled then
+		return
+	end
+	Runtime.NextRandomTick = 0
+	Runtime.FarmConn = RunService.Heartbeat:Connect(function(dt: number)
+		if not State.FarmEnabled then
+			return
+		end
+		local char = LocalPlayer.Character
+		if not isAlive(char, true) then
+			return
+		end
+		local root = getRoot(char)
+		if not root then
+			return
+		end
+		local anchorCF = resolveAnchorCFrame(os.clock())
+		if not anchorCF then
+			return
+		end
+		local desiredCF = computeDesiredCFrame(anchorCF, dt)
+		local alpha = 1 - math.exp(-State.FollowSpeed * math.min(dt, 0.1))
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		root.CFrame = root.CFrame:Lerp(desiredCF, alpha)
+	end)
+end
+
+-- ==========================================
+-- ESP Red Dot, Instant Aimbot & FullBring Loop
+-- ==========================================
+local function updateEspDots()
+	if not State.EspEnabled then
+		for _, dot in pairs(Runtime.EspDots) do
+			dot.Visible = false
+		end
+		return
+	end
+	Camera = workspace.CurrentCamera
+	if not Camera then
+		return
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local team = isTeammate(plr)
+			if team and not State.EspIncludeTeam then
+				local dot = Runtime.EspDots[plr]
+				if dot then
+					dot.Visible = false
+				end
+			else
+				local char = plr.Character
+				local anchor = getRoot(char) or (char and char:FindFirstChildWhichIsA("BasePart"))
+				if isAlive(char, true) and anchor and anchor:IsA("BasePart") then
+					local screenPos, onScreen = Camera:WorldToViewportPoint(anchor.Position)
+					local dot = Runtime.EspDots[plr]
+					if not dot then
+						dot = createRedDot(plr)
+						Runtime.EspDots[plr] = dot
+					end
+					if onScreen and screenPos.Z > 0 then
+						dot.Size = UDim2.fromOffset(State.EspDotSize, State.EspDotSize)
+						dot.Position = UDim2.fromOffset(screenPos.X, screenPos.Y)
+						dot.Visible = true
+					else
+						dot.Visible = false
+					end
+				else
+					local dot = Runtime.EspDots[plr]
+					if dot then
+						dot.Visible = false
+					end
+				end
+			end
+		end
+	end
+end
+
+local function findBestAimbotPart(): BasePart?
+	Camera = workspace.CurrentCamera
+	if not Camera then
+		return nil
+	end
+	local camPos = Camera.CFrame.Position
+	local screenCenter = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+	local closestPart: BasePart? = nil
+	local closestDist = State.FovRadius
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			if not State.AimbotIncludeTeam and isTeammate(plr) then
+				continue
+			end
+			local char = plr.Character
+			if not isAlive(char, State.DeadCheckEnabled) then
+				continue
+			end
+			local part = getAimPart(char)
+			if not part then
+				continue
+			end
+			local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+			if onScreen and screenPos.Z > 0 then
+				local dist = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+				if dist <= closestDist and hasLineOfSight(camPos, part, char) then
+					closestDist = dist
+					closestPart = part
+				end
+			end
+		end
+	end
+	return closestPart
+end
+
+local function updateAimbot()
+	if not State.AimbotEnabled then
+		return
+	end
+	Camera = workspace.CurrentCamera
+	if not Camera then
+		return
+	end
+	local targetPart = findBestAimbotPart()
+	if not targetPart then
+		return
+	end
+	local camPos = Camera.CFrame.Position
+	Camera.CFrame = CFrame.lookAt(camPos, targetPart.Position)
+end
+
+local function ensureCombatLoop()
+	if Runtime.CombatConn then
+		return
+	end
+	Runtime.CombatConn = RunService.RenderStepped:Connect(function()
+		updateFovVisual()
+		updateEspDots()
+		updateAimbot()
+		applyCharacterMovement()
+		updateFullBringLoop()
+	end)
+end
+
+ensureCombatLoop()
+
+Players.PlayerRemoving:Connect(function(plr)
+	removeRedDot(plr)
+end)
+
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+	task.wait(0.2)
+	captureCharacterDefaults(newChar)
+	applyCharacterMovement()
+end)
+
+if LocalPlayer.Character then
+	captureCharacterDefaults(LocalPlayer.Character)
+end
+
+-- ==========================================
+-- UI Controls: Main Tab (Auto Farm)
+-- ==========================================
+MainTab:CreateSection("Core Controls")
+
+MainTab:CreateToggle({
+	Name = "Enable Auto Farm",
+	CurrentValue = false,
+	Flag = "AutoFarmEnabled",
+	Callback = function(Value)
+		setAutoFarm(Value)
+	end,
+})
+
+MainTab:CreateDropdown({
+	Name = "Position Mode",
+	Options = { "Above", "Under", "Orbit", "Behind" },
+	CurrentOption = { "Above" },
+	MultipleOptions = false,
+	Flag = "PositionMode",
+	Callback = function(Options)
+		State.PositionMode = Options[1]
+	end,
+})
+
+local TargetModeDropdown = MainTab:CreateDropdown({
+	Name = "Target Mode",
+	Options = { "Target", "RandomPlayer", "RandomArea" },
+	CurrentOption = { "Target" },
+	MultipleOptions = false,
+	Flag = "TargetMode",
+	Callback = function(Options)
+		State.TargetMode = Options[1]
+		Runtime.RandomPlayer = nil
+		Runtime.RandomPoint = nil
+		Runtime.NextRandomTick = 0
+	end,
+})
+
+MainTab:CreateSection("Player Selection")
+
+local initialPlayers = buildPlayerOptions()
+local PlayerDropdown = MainTab:CreateDropdown({
+	Name = "Select Target Player",
+	Options = initialPlayers,
+	CurrentOption = { initialPlayers[1] },
+	MultipleOptions = false,
+	Flag = "SelectedTargetPlayer",
+	Callback = function(Options)
+		local chosenLabel = Options[1]
+		local plr = Runtime.PlayerMap[chosenLabel]
+		if plr then
+			State.SelectedPlayerName = plr.Name
+			if State.TargetMode ~= "Target" then
+				State.TargetMode = "Target"
+				TargetModeDropdown:Set({ "Target" })
+			end
+		else
+			State.SelectedPlayerName = ""
+		end
+	end,
+})
+
+if Runtime.PlayerMap[initialPlayers[1]] then
+	State.SelectedPlayerName = Runtime.PlayerMap[initialPlayers[1]].Name
+end
+
+local function refreshPlayerDropdown(notify: boolean?)
+	local newOptions = buildPlayerOptions()
+	PlayerDropdown:Refresh(newOptions)
+	local keptLabel = nil
+	if State.SelectedPlayerName ~= "" then
+		for label, plr in pairs(Runtime.PlayerMap) do
+			if plr.Name == State.SelectedPlayerName then
+				keptLabel = label
+				break
+			end
+		end
+	end
+	if keptLabel then
+		PlayerDropdown:Set({ keptLabel })
+	else
+		PlayerDropdown:Set({ newOptions[1] })
+		local firstPlr = Runtime.PlayerMap[newOptions[1]]
+		State.SelectedPlayerName = firstPlr and firstPlr.Name or ""
+	end
+	if notify then
+		Rayfield:Notify({
+			Title = "Player List Updated",
+			Content = string.format("Ditemukan %d player aktif.", #Players:GetPlayers() - 1),
+			Duration = 2,
+		})
+	end
+end
+
+Players.PlayerAdded:Connect(function()
+	task.wait(0.2)
+	refreshPlayerDropdown(false)
+end)
+
+Players.PlayerRemoving:Connect(function(removingPlr)
+	task.defer(function()
+		if State.SelectedPlayerName == removingPlr.Name then
+			State.SelectedPlayerName = ""
+		end
+		refreshPlayerDropdown(false)
+	end)
+end)
+
+MainTab:CreateButton({
+	Name = "Refresh Player List",
+	Callback = function()
+		refreshPlayerDropdown(true)
+	end,
+})
+
+MainTab:CreateInput({
+	Name = "Manual Player Search (Opsional)",
+	CurrentValue = "",
+	PlaceholderText = "Kosongkan jika pakai Dropdown...",
+	RemoveTextAfterFocusLost = false,
+	Flag = "TargetPlayerQuery",
+	Callback = function(Text)
+		State.TargetQuery = Text
+		if Text ~= "" then
+			State.SelectedPlayerName = ""
+		end
+	end,
+})
+
+MainTab:CreateButton({
+	Name = "Force Reroll Random Target / Area",
+	Callback = function()
+		Runtime.RandomPlayer = nil
+		Runtime.RandomPoint = nil
+		Runtime.NextRandomTick = 0
+		Rayfield:Notify({
+			Title = "Rerolled",
+			Content = "Target acak / area acak diperbarui.",
+			Duration = 2.5,
+		})
+	end,
+})
+
+-- ==========================================
+-- UI Controls: ESP & Aimbot Tab
+-- ==========================================
+CombatTab:CreateSection("ESP Red Dot")
+
+CombatTab:CreateToggle({
+	Name = "ESP Red Dot Player",
+	CurrentValue = State.EspEnabled,
+	Flag = "EspRedDotEnabled",
+	Callback = function(Value)
+		State.EspEnabled = Value
+		if not Value then
+			clearAllRedDots()
+		end
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "ESP Include Team",
+	CurrentValue = State.EspIncludeTeam,
+	Flag = "EspIncludeTeam",
+	Callback = function(Value)
+		State.EspIncludeTeam = Value
+	end,
+})
+
+CombatTab:CreateSlider({
+	Name = "Red Dot Size",
+	Range = { 4, 24 },
+	Increment = 1,
+	Suffix = " px",
+	CurrentValue = State.EspDotSize,
+	Flag = "EspDotSize",
+	Callback = function(Value)
+		State.EspDotSize = Value
+	end,
+})
+
+CombatTab:CreateSection("Aimbot & Static FOV")
+
+CombatTab:CreateToggle({
+	Name = "Enable Aimbot",
+	CurrentValue = State.AimbotEnabled,
+	Flag = "AimbotEnabled",
+	Callback = function(Value)
+		State.AimbotEnabled = Value
+	end,
+})
+
+CombatTab:CreateDropdown({
+	Name = "Aimbot Lock Target",
+	Options = { "Head", "BodyPart" },
+	CurrentOption = { State.AimPartMode },
+	MultipleOptions = false,
+	Flag = "AimPartMode",
+	Callback = function(Options)
+		State.AimPartMode = Options[1]
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "Enable Wall Check",
+	CurrentValue = State.WallCheckEnabled,
+	Flag = "WallCheckEnabled",
+	Callback = function(Value)
+		State.WallCheckEnabled = Value
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "Enable Dead Check",
+	CurrentValue = State.DeadCheckEnabled,
+	Flag = "DeadCheckEnabled",
+	Callback = function(Value)
+		State.DeadCheckEnabled = Value
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "Aimbot Include Team",
+	CurrentValue = State.AimbotIncludeTeam,
+	Flag = "AimbotIncludeTeam",
+	Callback = function(Value)
+		State.AimbotIncludeTeam = Value
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "Show Static FOV Circle",
+	CurrentValue = State.FovEnabled,
+	Flag = "StaticFovEnabled",
+	Callback = function(Value)
+		State.FovEnabled = Value
+		updateFovVisual()
+	end,
+})
+
+CombatTab:CreateSlider({
+	Name = "FOV Circle Size (Radius)",
+	Range = { 30, 400 },
+	Increment = 5,
+	Suffix = " px",
+	CurrentValue = State.FovRadius,
+	Flag = "FovRadius",
+	Callback = function(Value)
+		State.FovRadius = Value
+		updateFovVisual()
+	end,
+})
+
+CombatTab:CreateSection("FullBring (Loop)")
+
+CombatTab:CreateToggle({
+	Name = "Enable FullBring (Loop)",
+	CurrentValue = State.FullBringEnabled,
+	Flag = "FullBringEnabled",
+	Callback = function(Value)
+		State.FullBringEnabled = Value
+	end,
+})
+
+CombatTab:CreateDropdown({
+	Name = "FullBring Target Mode",
+	Options = { "AllPlayers", "SelectedTarget" },
+	CurrentOption = { State.FullBringTargetMode },
+	MultipleOptions = false,
+	Flag = "FullBringTargetMode",
+	Callback = function(Options)
+		State.FullBringTargetMode = Options[1]
+	end,
+})
+
+CombatTab:CreateSlider({
+	Name = "FullBring Front Distance",
+	Range = { 2, 30 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = State.FullBringDistance,
+	Flag = "FullBringDistance",
+	Callback = function(Value)
+		State.FullBringDistance = Value
+	end,
+})
+
+CombatTab:CreateSlider({
+	Name = "FullBring Radius",
+	Range = { 15, 350 },
+	Increment = 5,
+	Suffix = " studs",
+	CurrentValue = State.FullBringRadius,
+	Flag = "FullBringRadius",
+	Callback = function(Value)
+		State.FullBringRadius = Value
+	end,
+})
+
+-- ==========================================
+-- UI Controls: Teleport Tab (CFly, Save, Coords & Quick TP)
+-- ==========================================
+TeleportTab:CreateSection("CFly (Character Fly)")
+
+Runtime.CflyToggleUI = TeleportTab:CreateToggle({
+	Name = "Enable CFly",
+	CurrentValue = State.CflyEnabled,
+	Flag = "CflyEnabled",
+	Callback = function(Value)
+		setCfly(Value, false)
+	end,
+})
+
+TeleportTab:CreateSlider({
+	Name = "CFly Speed",
+	Range = { 10, 150 },
+	Increment = 5,
+	Suffix = " studs/s",
+	CurrentValue = State.CflySpeed,
+	Flag = "CflySpeed",
+	Callback = function(Value)
+		State.CflySpeed = Value
+	end,
+})
+
+TeleportTab:CreateToggle({
+	Name = "Show Mini CFly Toggle (Draggable)",
+	CurrentValue = State.ShowMiniCfly,
+	Flag = "ShowMiniCfly",
+	Callback = function(Value)
+		State.ShowMiniCfly = Value
+		updateMiniCflyVisual()
+	end,
+})
+
+TeleportTab:CreateSection("Coordinates Display")
+
+local MyCoordsLabel = TeleportTab:CreateLabel("My Position: Waiting for character...")
+local SelectedSpotCoordsLabel = TeleportTab:CreateLabel("Selected Spot: None")
+
+local function refreshSelectedSpotLabel()
+	local cf = State.SelectedSpotName ~= "" and Runtime.SavedSpots[State.SelectedSpotName] or nil
+	if cf and SelectedSpotCoordsLabel and SelectedSpotCoordsLabel.Set then
+		SelectedSpotCoordsLabel:Set(string.format("Spot [%s]: %s", State.SelectedSpotName, formatCoords(cf.Position)))
+	elseif SelectedSpotCoordsLabel and SelectedSpotCoordsLabel.Set then
+		SelectedSpotCoordsLabel:Set("Selected Spot: None")
+	end
+end
+
+if Runtime.CoordConn then
+	Runtime.CoordConn:Disconnect()
+end
+
+Runtime.CoordConn = RunService.Heartbeat:Connect(function()
+	local root = getRoot(LocalPlayer.Character)
+	if root and MyCoordsLabel and MyCoordsLabel.Set then
+		MyCoordsLabel:Set("My Position: " .. formatCoords(root.Position))
+	end
+end)
+
+TeleportTab:CreateSection("Save Position")
+
+TeleportTab:CreateInput({
+	Name = "Spot Name",
+	CurrentValue = "",
+	PlaceholderText = "Contoh: SafeZone, Camp, Boss...",
+	RemoveTextAfterFocusLost = false,
+	Flag = "SpotNameInput",
+	Callback = function(Text)
+		State.SpotNameInput = Text
+	end,
+})
+
+local function getSpotDropdownOptions(): { string }
+	if #Runtime.SpotOrder == 0 then
+		return { "No Saved Spots" }
+	end
+	local copy = {}
+	for _, name in ipairs(Runtime.SpotOrder) do
+		table.insert(copy, name)
+	end
+	return copy
+end
+
+local SpotDropdown = TeleportTab:CreateDropdown({
+	Name = "Saved Teleport Spots",
+	Options = getSpotDropdownOptions(),
+	CurrentOption = { getSpotDropdownOptions()[1] },
+	MultipleOptions = false,
+	Flag = "SelectedTeleportSpot",
+	Callback = function(Options)
+		local chosen = Options[1]
+		if Runtime.SavedSpots[chosen] then
+			State.SelectedSpotName = chosen
+			refreshSelectedSpotLabel()
+			if State.QuickTpOnSelect then
+				teleportToCFrame(Runtime.SavedSpots[chosen])
+			end
+		else
+			State.SelectedSpotName = ""
+			refreshSelectedSpotLabel()
+		end
+	end,
+})
+
+local function refreshSpotDropdown(selectName: string?)
+	local opts = getSpotDropdownOptions()
+	SpotDropdown:Refresh(opts)
+	if selectName and Runtime.SavedSpots[selectName] then
+		State.SelectedSpotName = selectName
+		SpotDropdown:Set({ selectName })
+	elseif State.SelectedSpotName ~= "" and Runtime.SavedSpots[State.SelectedSpotName] then
+		SpotDropdown:Set({ State.SelectedSpotName })
+	else
+		local first = opts[1]
+		State.SelectedSpotName = Runtime.SavedSpots[first] and first or ""
+		SpotDropdown:Set({ first })
+	end
+	refreshSelectedSpotLabel()
+end
+
+TeleportTab:CreateButton({
+	Name = "Save Current Position",
+	Callback = function()
+		local root = getRoot(LocalPlayer.Character)
+		if not root then
+			Rayfield:Notify({
+				Title = "Save Failed",
+				Content = "Karakter belum muncul.",
+				Duration = 2.5,
+			})
+			return
+		end
+		local trimmed = string.gsub(State.SpotNameInput, "^%s*(.-)%s*$", "%1")
+		local spotName = trimmed ~= "" and trimmed or ("Spot " .. tostring(#Runtime.SpotOrder + 1))
+		if not Runtime.SavedSpots[spotName] then
+			table.insert(Runtime.SpotOrder, spotName)
+		end
+		Runtime.SavedSpots[spotName] = root.CFrame
+		refreshSpotDropdown(spotName)
+		Rayfield:Notify({
+			Title = "Position Saved",
+			Content = string.format("Tersimpan: %s (%s)", spotName, formatCoords(root.Position)),
+			Duration = 3,
+		})
+	end,
+})
+
+TeleportTab:CreateSection("Quick Teleport Actions")
+
+TeleportTab:CreateToggle({
+	Name = "Quick TP on Spot Select",
+	CurrentValue = State.QuickTpOnSelect,
+	Flag = "QuickTpOnSelect",
+	Callback = function(Value)
+		State.QuickTpOnSelect = Value
+	end,
+})
+
+TeleportTab:CreateButton({
+	Name = "Quick Teleport to Selected",
+	Callback = function()
+		local cf = State.SelectedSpotName ~= "" and Runtime.SavedSpots[State.SelectedSpotName] or nil
+		if not cf then
+			Rayfield:Notify({
+				Title = "No Spot Selected",
+				Content = "Pilih atau simpan spot terlebih dahulu.",
+				Duration = 2.5,
+			})
+			return
+		end
+		teleportToCFrame(cf)
+		Rayfield:Notify({
+			Title = "Quick Teleported",
+			Content = "Berpindah ke: " .. State.SelectedSpotName,
+			Duration = 2,
+		})
+	end,
+})
+
+TeleportTab:CreateButton({
+	Name = "Delete Selected Spot",
+	Callback = function()
+		local targetName = State.SelectedSpotName
+		if targetName == "" or not Runtime.SavedSpots[targetName] then
+			Rayfield:Notify({
+				Title = "Delete Failed",
+				Content = "Tidak ada spot yang dipilih.",
+				Duration = 2.5,
+			})
+			return
+		end
+		Runtime.SavedSpots[targetName] = nil
+		for i, name in ipairs(Runtime.SpotOrder) do
+			if name == targetName then
+				table.remove(Runtime.SpotOrder, i)
+				break
+			end
+		end
+		State.SelectedSpotName = ""
+		refreshSpotDropdown(nil)
+		Rayfield:Notify({
+			Title = "Spot Deleted",
+			Content = "Dihapus: " .. targetName,
+			Duration = 2,
+		})
+	end,
+})
+
+-- ==========================================
+-- UI Controls: Settings Tab
+-- ==========================================
+SettingsTab:CreateSection("Movement & Character")
+
+SettingsTab:CreateToggle({
+	Name = "Loop WalkSpeed",
+	CurrentValue = State.LoopWalkSpeedEnabled,
+	Flag = "LoopWalkSpeedEnabled",
+	Callback = function(Value)
+		State.LoopWalkSpeedEnabled = Value
+		if Value then
+			captureCharacterDefaults(LocalPlayer.Character)
+			applyCharacterMovement()
+		else
+			restoreCharacterMovement(true, false)
+		end
+	end,
+})
+
+SettingsTab:CreateSlider({
+	Name = "WalkSpeed Value",
+	Range = { 16, 150 },
+	Increment = 1,
+	Suffix = " studs/s",
+	CurrentValue = State.WalkSpeedValue,
+	Flag = "WalkSpeedValue",
+	Callback = function(Value)
+		State.WalkSpeedValue = Value
+		if State.LoopWalkSpeedEnabled then
+			applyCharacterMovement()
+		end
+	end,
+})
+
+SettingsTab:CreateToggle({
+	Name = "Enable HipHeight",
+	CurrentValue = State.HipHeightEnabled,
+	Flag = "HipHeightEnabled",
+	Callback = function(Value)
+		State.HipHeightEnabled = Value
+		if Value then
+			captureCharacterDefaults(LocalPlayer.Character)
+			applyCharacterMovement()
+		else
+			restoreCharacterMovement(false, true)
+		end
+	end,
+})
+
+SettingsTab:CreateSlider({
+	Name = "HipHeight Value",
+	Range = { 0, 20 },
+	Increment = 0.5,
+	Suffix = " studs",
+	CurrentValue = State.HipHeightValue,
+	Flag = "HipHeightValue",
+	Callback = function(Value)
+		State.HipHeightValue = Value
+		if State.HipHeightEnabled then
+			applyCharacterMovement()
+		end
+	end,
+})
+
+SettingsTab:CreateSection("Environment")
+
+SettingsTab:CreateToggle({
+	Name = "No Fog",
+	CurrentValue = State.NoFogEnabled,
+	Flag = "NoFogEnabled",
+	Callback = function(Value)
+		setNoFog(Value)
+	end,
+})
+
+SettingsTab:CreateSection("Position & Movement")
+
+SettingsTab:CreateSlider({
+	Name = "Height Offset (Above / Under)",
+	Range = { 2, 30 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = State.HeightOffset,
+	Flag = "HeightOffset",
+	Callback = function(Value)
+		State.HeightOffset = Value
+	end,
+})
+
+SettingsTab:CreateSlider({
+	Name = "Behind Distance",
+	Range = { 2, 25 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = State.BehindDistance,
+	Flag = "BehindDistance",
+	Callback = function(Value)
+		State.BehindDistance = Value
+	end,
+})
+
+SettingsTab:CreateSlider({
+	Name = "Orbit Radius",
+	Range = { 2, 30 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = State.OrbitRadius,
+	Flag = "OrbitRadius",
+	Callback = function(Value)
+		State.OrbitRadius = Value
+	end,
+})
+
+SettingsTab:CreateSlider({
+	Name = "Orbit Speed",
+	Range = { 0.5, 15 },
+	Increment = 0.5,
+	Suffix = " rad/s",
+	CurrentValue = State.OrbitSpeed,
+	Flag = "OrbitSpeed",
+	Callback = function(Value)
+		State.OrbitSpeed = Value
+	end,
+})
+
+SettingsTab:CreateSlider({
+	Name = "Follow Smoothness",
+	Range = { 3, 40 },
+	Increment = 1,
+	Suffix = "",
+	CurrentValue = State.FollowSpeed,
+	Flag = "FollowSpeed",
+	Callback = function(Value)
+		State.FollowSpeed = Value
+	end,
+})
+
+SettingsTab:CreateSection("Randomizer & Center")
+
+SettingsTab:CreateSlider({
+	Name = "Random Switch Interval",
+	Range = { 0.5, 15 },
+	Increment = 0.5,
+	Suffix = "s",
+	CurrentValue = State.RandomInterval,
+	Flag = "RandomInterval",
+	Callback = function(Value)
+		State.RandomInterval = Value
+	end,
+})
+
+SettingsTab:CreateButton({
+	Name = "Set Area Center to My Position",
+	Callback = function()
+		local root = getRoot(LocalPlayer.Character)
+		if root then
+			State.AreaCenter = root.Position
+			Runtime.RandomPoint = nil
+			Rayfield:Notify({
+				Title = "Area Center Updated",
+				Content = string.format("Center: %.0f, %.0f, %.0f", State.AreaCenter.X, State.AreaCenter.Y, State.AreaCenter.Z),
+				Duration = 3,
+			})
+		end
+	end,
+})
+
+SettingsTab:CreateParagraph({
+	Title = "Info / Panduan",
+	Content = "ID: Tombol Mini CFly bisa digeser ke mana saja di layar dan diklik untuk menyalakan/mematikan CFly.\nEN: The Mini CFly button can be dragged anywhere on screen and tapped to toggle CFly.",
+})
