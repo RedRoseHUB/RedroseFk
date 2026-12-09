@@ -2,6 +2,8 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
+local VirtualUser = game:GetService("VirtualUser")
+
 local Camera = workspace.CurrentCamera
 local LocalPlayer = Players.LocalPlayer
 
@@ -11,7 +13,7 @@ local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 local Window = Rayfield:CreateWindow({
 	Name = "RedroseHUB | Farm, ESP & Aimbot",
 	LoadingTitle = "Loading RedroseHUB...",
-	LoadingSubtitle = "Auto Farm • Red Dot ESP • Instant Aimbot • Save TP & CFly",
+	LoadingSubtitle = "Auto Farm • ESP Suite • Instant Aimbot • Save TP & CFly",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = "RedroseHUB_FarmAimbot",
@@ -44,10 +46,14 @@ local State = {
 	AreaSize = Vector3.new(140, 20, 140),
 	RandomInterval = 3.5,
 
-	-- ESP Red Dot
+	-- ESP Red Dot, Chams, Bone, Line & Skeleton
 	EspEnabled = false,
 	EspIncludeTeam = true,
 	EspDotSize = 10,
+	EspChamsEnabled = false,
+	EspBoneEnabled = false,
+	EspLineEnabled = false,
+	EspSkeletonEnabled = false,
 
 	-- Aimbot & Static FOV (No Smoothness / Instant Lock)
 	AimbotEnabled = false,
@@ -74,12 +80,25 @@ local State = {
 	CflySpeed = 45,
 	ShowMiniCfly = true,
 
-	-- Loop WalkSpeed, HipHeight & No Fog
+	-- Movement, Environment, Performance & Anti-AFK
 	LoopWalkSpeedEnabled = false,
 	WalkSpeedValue = 28,
 	HipHeightEnabled = false,
 	HipHeightValue = 2,
+	InfJumpEnabled = false,
+	NoclipEnabled = false,
+	FpsBoostEnabled = false,
+	AntiLagEnabled = false,
+	AntiAfkEnabled = false,
 	NoFogEnabled = false,
+}
+
+type PlayerEspVisuals = {
+	Dot: Frame?,
+	Highlight: Highlight?,
+	Line: Frame?,
+	Bones: { Frame },
+	Skeleton: { Frame },
 }
 
 local Runtime = {
@@ -87,26 +106,34 @@ local Runtime = {
 	CombatConn = nil :: RBXScriptConnection?,
 	CoordConn = nil :: RBXScriptConnection?,
 	CflyConn = nil :: RBXScriptConnection?,
+	NoclipConn = nil :: RBXScriptConnection?,
+	JumpConn = nil :: RBXScriptConnection?,
+	AntiAfkConn = nil :: RBXScriptConnection?,
 	RandomPlayer = nil :: Player?,
 	RandomPoint = nil :: Vector3?,
 	NextRandomTick = 0,
 	OrbitAngle = 0,
 	PlayerMap = {} :: { [string]: Player },
-	EspDots = {} :: { [Player]: Frame },
+	EspVisuals = {} :: { [Player]: PlayerEspVisuals },
 	SavedSpots = {} :: { [string]: CFrame },
 	SpotOrder = {} :: { string },
 	CflyToggleUI = nil :: any,
 	MiniCflyBtn = nil :: TextButton?,
 	DefaultWalkSpeed = 16,
 	DefaultHipHeight = 2,
+	SavedPartCollide = {} :: { [BasePart]: boolean },
 	SavedFogStart = Lighting.FogStart,
 	SavedFogEnd = Lighting.FogEnd,
 	SavedFogColor = Lighting.FogColor,
+	SavedGlobalShadows = Lighting.GlobalShadows,
 	SavedAtmosphereDensity = {} :: { [Atmosphere]: number },
+	SavedDisabledEffects = {} :: { Instance },
+	SavedParticleRates = {} :: { [ParticleEmitter]: NumberRange },
+	SavedTrailEnabled = {} :: { [Trail]: boolean },
 }
 
 -- ==========================================
--- Overlay UI: ESP Red Dot, Static FOV & Draggable Mini CFly
+-- Overlay UI: ESP Visuals, Static FOV & Draggable Mini CFly
 -- ==========================================
 local OverlayGui = Instance.new("ScreenGui")
 OverlayGui.Name = "RedroseOverlayGui"
@@ -190,7 +217,27 @@ local function updateFovVisual()
 	FovCircle.Visible = State.FovEnabled
 end
 
-local function createRedDot(plr: Player): Frame
+local function getOrCreateVisuals(plr: Player): PlayerEspVisuals
+	local vis = Runtime.EspVisuals[plr]
+	if vis then
+		return vis
+	end
+	vis = {
+		Dot = nil,
+		Highlight = nil,
+		Line = nil,
+		Bones = {},
+		Skeleton = {},
+	}
+	Runtime.EspVisuals[plr] = vis
+	return vis
+end
+
+local function ensureRedDot(plr: Player): Frame
+	local vis = getOrCreateVisuals(plr)
+	if vis.Dot and vis.Dot.Parent then
+		return vis.Dot
+	end
 	local dot = Instance.new("Frame")
 	dot.Name = "RedDot_" .. plr.Name
 	dot.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -210,28 +257,124 @@ local function createRedDot(plr: Player): Frame
 	stroke.Transparency = 0.25
 	stroke.Parent = dot
 
+	vis.Dot = dot
 	return dot
 end
 
-local function removeRedDot(plr: Player)
-	local dot = Runtime.EspDots[plr]
-	if dot then
-		dot:Destroy()
-		Runtime.EspDots[plr] = nil
+local function ensureLineFrame(name: string, color: Color3, thickness: number): Frame
+	local line = Instance.new("Frame")
+	line.Name = name
+	line.AnchorPoint = Vector2.new(0.5, 0.5)
+	line.BackgroundColor3 = color
+	line.BorderSizePixel = 0
+	line.Visible = false
+	line.Parent = OverlayGui
+
+	local uiStroke = Instance.new("UIStroke")
+	uiStroke.Thickness = math.max(0, thickness - 1)
+	uiStroke.Color = color
+	uiStroke.Transparency = 0.2
+	uiStroke.Parent = line
+	return line
+end
+
+local function setLine2D(line: Frame, p1: Vector2, p2: Vector2, thickness: number)
+	local delta = p2 - p1
+	local len = delta.Magnitude
+	if len <= 1 then
+		line.Visible = false
+		return
+	end
+	local mid = (p1 + p2) * 0.5
+	local angleDeg = math.deg(math.atan2(delta.Y, delta.X))
+	line.Size = UDim2.fromOffset(len, thickness)
+	line.Position = UDim2.fromOffset(mid.X, mid.Y)
+	line.Rotation = angleDeg
+	line.Visible = true
+end
+
+local function ensureHighlight(plr: Player, char: Model): Highlight?
+	local vis = getOrCreateVisuals(plr)
+	local hl = vis.Highlight
+	if hl and hl.Parent == char then
+		return hl
+	end
+	if hl then
+		hl:Destroy()
+		vis.Highlight = nil
+	end
+	local ok, created = pcall(function()
+		local h = Instance.new("Highlight")
+		h.Name = "RedroseChams_" .. plr.Name
+		h.Adornee = char
+		h.FillColor = Color3.fromRGB(255, 65, 95)
+		h.OutlineColor = Color3.fromRGB(255, 220, 225)
+		h.FillTransparency = 0.45
+		h.OutlineTransparency = 0.05
+		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		h.Parent = char
+		return h
+	end)
+	if ok and created then
+		vis.Highlight = created
+		return created
+	end
+	return nil
+end
+
+local function hidePlayerEsp(plr: Player)
+	local vis = Runtime.EspVisuals[plr]
+	if not vis then
+		return
+	end
+	if vis.Dot then
+		vis.Dot.Visible = false
+	end
+	if vis.Line then
+		vis.Line.Visible = false
+	end
+	if vis.Highlight then
+		vis.Highlight.Enabled = false
+	end
+	for _, b in ipairs(vis.Bones) do
+		b.Visible = false
+	end
+	for _, s in ipairs(vis.Skeleton) do
+		s.Visible = false
 	end
 end
 
-local function clearAllRedDots()
-	for plr, dot in pairs(Runtime.EspDots) do
-		if dot then
-			dot:Destroy()
-		end
-		Runtime.EspDots[plr] = nil
+local function clearPlayerEsp(plr: Player)
+	local vis = Runtime.EspVisuals[plr]
+	if not vis then
+		return
+	end
+	if vis.Dot then
+		vis.Dot:Destroy()
+	end
+	if vis.Line then
+		vis.Line:Destroy()
+	end
+	if vis.Highlight then
+		vis.Highlight:Destroy()
+	end
+	for _, b in ipairs(vis.Bones) do
+		b:Destroy()
+	end
+	for _, s in ipairs(vis.Skeleton) do
+		s:Destroy()
+	end
+	Runtime.EspVisuals[plr] = nil
+end
+
+local function clearAllEspVisuals()
+	for plr in pairs(Runtime.EspVisuals) do
+		clearPlayerEsp(plr)
 	end
 end
 
 -- ==========================================
--- Helper Functions (Dead Check, Wall Check, TP, CFly, Movement & NoFog)
+-- Helper Functions (Dead Check, Wall Check, TP, CFly, Movement, Performance & Anti-AFK)
 -- ==========================================
 local function getRoot(character: Model?): BasePart?
 	if not character then
@@ -306,13 +449,11 @@ local function applyCharacterMovement()
 	if not hum then
 		return
 	end
-
 	if State.LoopWalkSpeedEnabled then
 		pcall(function()
 			hum.WalkSpeed = State.WalkSpeedValue
 		end)
 	end
-
 	if State.HipHeightEnabled then
 		pcall(function()
 			hum.HipHeight = State.HipHeightValue
@@ -326,7 +467,6 @@ local function restoreCharacterMovement(restoreSpeed: boolean, restoreHip: boole
 	if not hum then
 		return
 	end
-
 	pcall(function()
 		if restoreSpeed then
 			hum.WalkSpeed = Runtime.DefaultWalkSpeed
@@ -337,6 +477,169 @@ local function restoreCharacterMovement(restoreSpeed: boolean, restoreHip: boole
 	end)
 end
 
+local function restoreNoclipParts()
+	for part, prevCollide in pairs(Runtime.SavedPartCollide) do
+		if part and part.Parent then
+			pcall(function()
+				part.CanCollide = prevCollide
+			end)
+		end
+		Runtime.SavedPartCollide[part] = nil
+	end
+end
+
+local function setNoclip(enabled: boolean)
+	State.NoclipEnabled = enabled
+	if Runtime.NoclipConn then
+		Runtime.NoclipConn:Disconnect()
+		Runtime.NoclipConn = nil
+	end
+	if not enabled then
+		restoreNoclipParts()
+		return
+	end
+	Runtime.NoclipConn = RunService.Stepped:Connect(function()
+		if not State.NoclipEnabled then
+			return
+		end
+		local char = LocalPlayer.Character
+		if not char then
+			return
+		end
+		for _, desc in ipairs(char:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				if Runtime.SavedPartCollide[desc] == nil then
+					Runtime.SavedPartCollide[desc] = desc.CanCollide
+				end
+				if desc.CanCollide then
+					desc.CanCollide = false
+				end
+			end
+		end
+	end)
+end
+
+local function setInfiniteJump(enabled: boolean)
+	State.InfJumpEnabled = enabled
+	if Runtime.JumpConn then
+		Runtime.JumpConn:Disconnect()
+		Runtime.JumpConn = nil
+	end
+	if not enabled then
+		return
+	end
+	Runtime.JumpConn = UserInputService.JumpRequest:Connect(function()
+		if not State.InfJumpEnabled then
+			return
+		end
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health > 0 then
+			pcall(function()
+				hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			end)
+		end
+	end)
+end
+
+local function setFpsBoost(enabled: boolean)
+	State.FpsBoostEnabled = enabled
+	if enabled then
+		Runtime.SavedGlobalShadows = Lighting.GlobalShadows
+		pcall(function()
+			Lighting.GlobalShadows = false
+			if settings and settings().Rendering then
+				settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+			end
+			for _, desc in ipairs(workspace:GetDescendants()) do
+				if desc:IsA("BasePart") then
+					desc.CastShadow = false
+					desc.Material = Enum.Material.SmoothPlastic
+				elseif desc:IsA("Decal") or desc:IsA("Texture") then
+					desc.Transparency = 1
+				end
+			end
+			for _, eff in ipairs(Lighting:GetChildren()) do
+				if eff:IsA("PostEffect") and eff.Enabled then
+					eff.Enabled = false
+					table.insert(Runtime.SavedDisabledEffects, eff)
+				end
+			end
+		end)
+	else
+		pcall(function()
+			Lighting.GlobalShadows = Runtime.SavedGlobalShadows
+			if settings and settings().Rendering then
+				settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
+			end
+			for _, eff in ipairs(Runtime.SavedDisabledEffects) do
+				if eff and eff.Parent and eff:IsA("PostEffect") then
+					eff.Enabled = true
+				end
+			end
+			table.clear(Runtime.SavedDisabledEffects)
+		end)
+	end
+end
+
+local function setAntiLag(enabled: boolean)
+	State.AntiLagEnabled = enabled
+	if enabled then
+		pcall(function()
+			for _, desc in ipairs(workspace:GetDescendants()) do
+				if desc:IsA("ParticleEmitter") then
+					if Runtime.SavedParticleRates[desc] == nil then
+						Runtime.SavedParticleRates[desc] = desc.Rate
+					end
+					desc.Rate = 0
+				elseif desc:IsA("Trail") then
+					if Runtime.SavedTrailEnabled[desc] == nil then
+						Runtime.SavedTrailEnabled[desc] = desc.Enabled
+					end
+					desc.Enabled = false
+				elseif desc:IsA("Explosion") then
+					desc.BlastPressure = 0
+				end
+			end
+		end)
+	else
+		pcall(function()
+			for emitter, rate in pairs(Runtime.SavedParticleRates) do
+				if emitter and emitter.Parent then
+					emitter.Rate = rate
+				end
+				Runtime.SavedParticleRates[emitter] = nil
+			end
+			for trail, wasEnabled in pairs(Runtime.SavedTrailEnabled) do
+				if trail and trail.Parent then
+					trail.Enabled = wasEnabled
+				end
+				Runtime.SavedTrailEnabled[trail] = nil
+			end
+		end)
+	end
+end
+
+local function setAntiAfk(enabled: boolean)
+	State.AntiAfkEnabled = enabled
+	if Runtime.AntiAfkConn then
+		Runtime.AntiAfkConn:Disconnect()
+		Runtime.AntiAfkConn = nil
+	end
+	if not enabled then
+		return
+	end
+	Runtime.AntiAfkConn = LocalPlayer.Idled:Connect(function()
+		if not State.AntiAfkEnabled then
+			return
+		end
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.zero)
+		end)
+	end)
+end
+
 local function setNoFog(enabled: boolean)
 	State.NoFogEnabled = enabled
 	if enabled then
@@ -344,7 +647,6 @@ local function setNoFog(enabled: boolean)
 		Runtime.SavedFogEnd = Lighting.FogEnd
 		Runtime.SavedFogColor = Lighting.FogColor
 		table.clear(Runtime.SavedAtmosphereDensity)
-
 		pcall(function()
 			Lighting.FogStart = 1e6
 			Lighting.FogEnd = 1e6
@@ -708,10 +1010,8 @@ local function updateFullBringLoop()
 	if not myRoot then
 		return
 	end
-
 	local bringCF = myRoot.CFrame * CFrame.new(0, 0, -math.max(2, State.FullBringDistance))
 	local selectedPlr = findTargetPlayer()
-
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer then
 			local shouldBring = (State.FullBringTargetMode == "AllPlayers") or (selectedPlr and plr == selectedPlr)
@@ -768,48 +1068,179 @@ local function setAutoFarm(enabled: boolean)
 end
 
 -- ==========================================
--- ESP Red Dot, Instant Aimbot & FullBring Loop
+-- ESP Suite (Red Dot, Chams, Bone, Line, Skeleton), Instant Aimbot & FullBring Loop
 -- ==========================================
-local function updateEspDots()
-	if not State.EspEnabled then
-		for _, dot in pairs(Runtime.EspDots) do
-			dot.Visible = false
+local SKELETON_LINKS = {
+	{ "Head", "UpperTorso" },
+	{ "Head", "Torso" },
+	{ "UpperTorso", "LowerTorso" },
+	{ "UpperTorso", "LeftUpperArm" },
+	{ "LeftUpperArm", "LeftLowerArm" },
+	{ "LeftLowerArm", "LeftHand" },
+	{ "UpperTorso", "RightUpperArm" },
+	{ "RightUpperArm", "RightLowerArm" },
+	{ "RightLowerArm", "RightHand" },
+	{ "LowerTorso", "LeftUpperLeg" },
+	{ "LeftUpperLeg", "LeftLowerLeg" },
+	{ "LeftLowerLeg", "LeftFoot" },
+	{ "LowerTorso", "RightUpperLeg" },
+	{ "RightUpperLeg", "RightLowerLeg" },
+	{ "RightLowerLeg", "RightFoot" },
+	{ "Torso", "Left Arm" },
+	{ "Torso", "Right Arm" },
+	{ "Torso", "Left Leg" },
+	{ "Torso", "Right Leg" },
+}
+
+local BONE_PARTS = {
+	"Head",
+	"UpperTorso",
+	"Torso",
+	"LowerTorso",
+	"HumanoidRootPart",
+	"LeftUpperArm",
+	"RightUpperArm",
+	"LeftUpperLeg",
+	"RightUpperLeg",
+}
+
+local function updateEspSuite()
+	local anyEspActive = State.EspEnabled
+		or State.EspChamsEnabled
+		or State.EspBoneEnabled
+		or State.EspLineEnabled
+		or State.EspSkeletonEnabled
+
+	if not anyEspActive then
+		for plr in pairs(Runtime.EspVisuals) do
+			hidePlayerEsp(plr)
 		end
 		return
 	end
+
 	Camera = workspace.CurrentCamera
 	if not Camera then
 		return
 	end
+
+	local vp = Camera.ViewportSize
+	local lineOrigin = Vector2.new(vp.X * 0.5, vp.Y)
+
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer then
 			local team = isTeammate(plr)
-			if team and not State.EspIncludeTeam then
-				local dot = Runtime.EspDots[plr]
-				if dot then
-					dot.Visible = false
-				end
+			local allowed = State.EspIncludeTeam or (not team)
+			local char = plr.Character
+			local anchor = getRoot(char) or (char and char:FindFirstChildWhichIsA("BasePart"))
+			local alive = allowed and isAlive(char, true) and anchor ~= nil and anchor:IsA("BasePart")
+
+			if not alive then
+				hidePlayerEsp(plr)
 			else
-				local char = plr.Character
-				local anchor = getRoot(char) or (char and char:FindFirstChildWhichIsA("BasePart"))
-				if isAlive(char, true) and anchor and anchor:IsA("BasePart") then
-					local screenPos, onScreen = Camera:WorldToViewportPoint(anchor.Position)
-					local dot = Runtime.EspDots[plr]
-					if not dot then
-						dot = createRedDot(plr)
-						Runtime.EspDots[plr] = dot
+				local vis = getOrCreateVisuals(plr)
+
+				-- 1. Chams
+				if State.EspChamsEnabled and char then
+					local hl = ensureHighlight(plr, char)
+					if hl then
+						hl.Enabled = true
+						hl.FillColor = team and Color3.fromRGB(70, 175, 255) or Color3.fromRGB(255, 65, 95)
 					end
-					if onScreen and screenPos.Z > 0 then
-						dot.Size = UDim2.fromOffset(State.EspDotSize, State.EspDotSize)
-						dot.Position = UDim2.fromOffset(screenPos.X, screenPos.Y)
-						dot.Visible = true
-					else
-						dot.Visible = false
+				elseif vis.Highlight then
+					vis.Highlight.Enabled = false
+				end
+
+				local screenPos, onScreen = Camera:WorldToViewportPoint(anchor.Position)
+				local p2d = Vector2.new(screenPos.X, screenPos.Y)
+				local visibleOnScreen = onScreen and screenPos.Z > 0
+
+				-- 2. Red Dot
+				if State.EspEnabled and visibleOnScreen then
+					local dot = ensureRedDot(plr)
+					dot.Size = UDim2.fromOffset(State.EspDotSize, State.EspDotSize)
+					dot.Position = UDim2.fromOffset(p2d.X, p2d.Y)
+					dot.BackgroundColor3 = team and Color3.fromRGB(70, 175, 255) or Color3.fromRGB(255, 45, 45)
+					dot.Visible = true
+				elseif vis.Dot then
+					vis.Dot.Visible = false
+				end
+
+				-- 3. Line (Tracer)
+				if State.EspLineEnabled and visibleOnScreen then
+					if not vis.Line or not vis.Line.Parent then
+						vis.Line = ensureLineFrame("EspLine_" .. plr.Name, Color3.fromRGB(255, 110, 110), 2)
+					end
+					vis.Line.BackgroundColor3 = team and Color3.fromRGB(90, 190, 255) or Color3.fromRGB(255, 110, 110)
+					setLine2D(vis.Line, lineOrigin, p2d, 2)
+				elseif vis.Line then
+					vis.Line.Visible = false
+				end
+
+				-- 4. Bone Markers
+				if State.EspBoneEnabled and visibleOnScreen and char then
+					local boneIdx = 0
+					for _, partName in ipairs(BONE_PARTS) do
+						local part = char:FindFirstChild(partName)
+						if part and part:IsA("BasePart") then
+							local bsp, bon = Camera:WorldToViewportPoint(part.Position)
+							if bon and bsp.Z > 0 then
+								boneIdx += 1
+								local marker = vis.Bones[boneIdx]
+								if not marker or not marker.Parent then
+									marker = Instance.new("Frame")
+									marker.Name = "Bone_" .. plr.Name .. "_" .. tostring(boneIdx)
+									marker.AnchorPoint = Vector2.new(0.5, 0.5)
+									marker.Size = UDim2.fromOffset(6, 6)
+									marker.BackgroundColor3 = Color3.fromRGB(255, 230, 90)
+									marker.BorderSizePixel = 0
+									marker.Parent = OverlayGui
+									local c = Instance.new("UICorner")
+									c.CornerRadius = UDim.new(1, 0)
+									c.Parent = marker
+									vis.Bones[boneIdx] = marker
+								end
+								marker.Position = UDim2.fromOffset(bsp.X, bsp.Y)
+								marker.Visible = true
+							end
+						end
+					end
+					for i = boneIdx + 1, #vis.Bones do
+						vis.Bones[i].Visible = false
 					end
 				else
-					local dot = Runtime.EspDots[plr]
-					if dot then
-						dot.Visible = false
+					for _, b in ipairs(vis.Bones) do
+						b.Visible = false
+					end
+				end
+
+				-- 5. Skeleton Lines
+				if State.EspSkeletonEnabled and visibleOnScreen and char then
+					local segIdx = 0
+					local skelColor = team and Color3.fromRGB(90, 210, 255) or Color3.fromRGB(95, 255, 165)
+					for _, pair in ipairs(SKELETON_LINKS) do
+						local pA = char:FindFirstChild(pair[1])
+						local pB = char:FindFirstChild(pair[2])
+						if pA and pA:IsA("BasePart") and pB and pB:IsA("BasePart") then
+							local sA, onA = Camera:WorldToViewportPoint(pA.Position)
+							local sB, onB = Camera:WorldToViewportPoint(pB.Position)
+							if onA and onB and sA.Z > 0 and sB.Z > 0 then
+								segIdx += 1
+								local seg = vis.Skeleton[segIdx]
+								if not seg or not seg.Parent then
+									seg = ensureLineFrame("Skel_" .. plr.Name .. "_" .. tostring(segIdx), skelColor, 2)
+									vis.Skeleton[segIdx] = seg
+								end
+								seg.BackgroundColor3 = skelColor
+								setLine2D(seg, Vector2.new(sA.X, sA.Y), Vector2.new(sB.X, sB.Y), 2)
+							end
+						end
+					end
+					for i = segIdx + 1, #vis.Skeleton do
+						vis.Skeleton[i].Visible = false
+					end
+				else
+					for _, s in ipairs(vis.Skeleton) do
+						s.Visible = false
 					end
 				end
 			end
@@ -850,6 +1281,7 @@ local function findBestAimbotPart(): BasePart?
 			end
 		end
 	end
+
 	return closestPart
 end
 
@@ -875,7 +1307,7 @@ local function ensureCombatLoop()
 	end
 	Runtime.CombatConn = RunService.RenderStepped:Connect(function()
 		updateFovVisual()
-		updateEspDots()
+		updateEspSuite()
 		updateAimbot()
 		applyCharacterMovement()
 		updateFullBringLoop()
@@ -885,10 +1317,11 @@ end
 ensureCombatLoop()
 
 Players.PlayerRemoving:Connect(function(plr)
-	removeRedDot(plr)
+	clearPlayerEsp(plr)
 end)
 
 LocalPlayer.CharacterAdded:Connect(function(newChar)
+	restoreNoclipParts()
 	task.wait(0.2)
 	captureCharacterDefaults(newChar)
 	applyCharacterMovement()
@@ -1045,7 +1478,7 @@ MainTab:CreateButton({
 -- ==========================================
 -- UI Controls: ESP & Aimbot Tab
 -- ==========================================
-CombatTab:CreateSection("ESP Red Dot")
+CombatTab:CreateSection("ESP Suite (Red Dot, Chams, Bone, Line, Skeleton)")
 
 CombatTab:CreateToggle({
 	Name = "ESP Red Dot Player",
@@ -1054,7 +1487,55 @@ CombatTab:CreateToggle({
 	Callback = function(Value)
 		State.EspEnabled = Value
 		if not Value then
-			clearAllRedDots()
+			updateEspSuite()
+		end
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "ESP Chams",
+	CurrentValue = State.EspChamsEnabled,
+	Flag = "EspChamsEnabled",
+	Callback = function(Value)
+		State.EspChamsEnabled = Value
+		if not Value then
+			updateEspSuite()
+		end
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "ESP Bone",
+	CurrentValue = State.EspBoneEnabled,
+	Flag = "EspBoneEnabled",
+	Callback = function(Value)
+		State.EspBoneEnabled = Value
+		if not Value then
+			updateEspSuite()
+		end
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "ESP Line",
+	CurrentValue = State.EspLineEnabled,
+	Flag = "EspLineEnabled",
+	Callback = function(Value)
+		State.EspLineEnabled = Value
+		if not Value then
+			updateEspSuite()
+		end
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "ESP Skeleton",
+	CurrentValue = State.EspSkeletonEnabled,
+	Flag = "EspSkeletonEnabled",
+	Callback = function(Value)
+		State.EspSkeletonEnabled = Value
+		if not Value then
+			updateEspSuite()
 		end
 	end,
 })
@@ -1251,7 +1732,6 @@ end
 if Runtime.CoordConn then
 	Runtime.CoordConn:Disconnect()
 end
-
 Runtime.CoordConn = RunService.Heartbeat:Connect(function()
 	local root = getRoot(LocalPlayer.Character)
 	if root and MyCoordsLabel and MyCoordsLabel.Set then
@@ -1473,6 +1953,53 @@ SettingsTab:CreateSlider({
 	end,
 })
 
+SettingsTab:CreateToggle({
+	Name = "Infinite Jump",
+	CurrentValue = State.InfJumpEnabled,
+	Flag = "InfJumpEnabled",
+	Callback = function(Value)
+		setInfiniteJump(Value)
+	end,
+})
+
+SettingsTab:CreateToggle({
+	Name = "Noclip",
+	CurrentValue = State.NoclipEnabled,
+	Flag = "NoclipEnabled",
+	Callback = function(Value)
+		setNoclip(Value)
+	end,
+})
+
+SettingsTab:CreateSection("Performance & Anti-AFK")
+
+SettingsTab:CreateToggle({
+	Name = "FPS Boost",
+	CurrentValue = State.FpsBoostEnabled,
+	Flag = "FpsBoostEnabled",
+	Callback = function(Value)
+		setFpsBoost(Value)
+	end,
+})
+
+SettingsTab:CreateToggle({
+	Name = "Anti Lag",
+	CurrentValue = State.AntiLagEnabled,
+	Flag = "AntiLagEnabled",
+	Callback = function(Value)
+		setAntiLag(Value)
+	end,
+})
+
+SettingsTab:CreateToggle({
+	Name = "Anti AFK",
+	CurrentValue = State.AntiAfkEnabled,
+	Flag = "AntiAfkEnabled",
+	Callback = function(Value)
+		setAntiAfk(Value)
+	end,
+})
+
 SettingsTab:CreateSection("Environment")
 
 SettingsTab:CreateToggle({
@@ -1578,5 +2105,5 @@ SettingsTab:CreateButton({
 
 SettingsTab:CreateParagraph({
 	Title = "Info / Panduan",
-	Content = "ID: Tombol Mini CFly bisa digeser ke mana saja di layar dan diklik untuk menyalakan/mematikan CFly.\nEN: The Mini CFly button can be dragged anywhere on screen and tapped to toggle CFly.",
+	Content = "ID: Tombol Mini CFly bisa digeser ke mana saja di layar dan diklik untuk menyalakan/mematikan CFly. Fitur ESP Chams, Bone, Line & Skeleton ada di tab ESP & Aimbot; Infinite Jump, Noclip, FPS Boost, Anti Lag & Anti AFK ada di tab Settings.\nEN: Mini CFly is draggable/tappable; ESP modes are in ESP & Aimbot; movement/performance/Anti-AFK toggles are in Settings.",
 })
