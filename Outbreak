@@ -1,0 +1,1061 @@
+-- RedroseHUB | Rayfield UI (Dead Lock Fix, Remove Fall Ground, White Highlight on Dead)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHUB | Combat, Zombie & Mobility",
+	LoadingTitle = "RedroseHUB Loader",
+	LoadingSubtitle = "Rayfield UI Suite",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "RedroseHUB",
+		FileName = "Config"
+	},
+	KeySystem = false
+})
+
+local State = {
+	-- Aim & Combat
+	ShootHitInterval = 0.08,
+	AimAssistEnabled = false,
+	AimAssistInstant = true,
+	AimTargetPart = "Head", -- "Head", "UpperTorso", "HumanoidRootPart", "Smart"
+	FovRadius = 150,
+	ShowFovCircle = true,
+	WallCheckEnabled = true,
+	WhiteHighlightOnDead = true,
+	ClearFallGroundOnDead = true,
+	SilentAimEnabled = false,
+	NoRecoil = false,
+	AutoReloadEnabled = false,
+	NoSpread = false,
+	AmmoNoDecrease = false,
+	DamageMultiplier = 1,
+
+	-- Zombie Mods
+	AutoKillEnabled = false,
+	AutoKillRadius = 45,
+	AutoKillPart = "Head",
+	DumbEnemyEnabled = false,
+	DumbTargetName = "",
+	ZombieEspEnabled = false,
+
+	-- Movement Mods
+	LoopWalkSpeedEnabled = false,
+	WalkSpeedValue = 24,
+	NoclipEnabled = false,
+	HipHeightEnabled = false,
+	HipHeightValue = 2,
+	InfJumpEnabled = false,
+	NoFallDamageEnabled = true,
+
+	-- Visual & Utility Mods
+	NoFogEnabled = false,
+	FullbrightEnabled = false,
+	AntiLagEnabled = false,
+	FpsBoostEnabled = false,
+	AntiAfkEnabled = false
+}
+
+local SavedDefaults = {
+	FogEnd = Lighting.FogEnd,
+	FogStart = Lighting.FogStart,
+	Brightness = Lighting.Brightness,
+	GlobalShadows = Lighting.GlobalShadows,
+	Ambient = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+	OriginalHipHeight = nil,
+	OriginalWalkSpeed = 16
+}
+
+-- Cache status zombie yang sudah mati agar tidak pernah di-lock lagi
+local DeadZombieCache = setmetatable({}, { __mode = "k" })
+
+local function getCharacterParts()
+	local char = LocalPlayer.Character
+	if not char then return nil, nil, nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	return char, hum, hrp
+end
+
+local function refreshHumanoidDefaults()
+	local _, hum = getCharacterParts()
+	if hum then
+		if SavedDefaults.OriginalHipHeight == nil then
+			SavedDefaults.OriginalHipHeight = hum.HipHeight
+		end
+		SavedDefaults.OriginalWalkSpeed = hum.WalkSpeed
+	end
+end
+refreshHumanoidDefaults()
+
+LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(0.25)
+	SavedDefaults.OriginalHipHeight = nil
+	refreshHumanoidDefaults()
+end)
+
+-- Static FOV Circle
+local FovCircle = Drawing.new("Circle")
+FovCircle.Thickness = 1.6
+FovCircle.NumSides = 72
+FovCircle.Filled = false
+FovCircle.Color = Color3.fromRGB(255, 75, 110)
+FovCircle.Transparency = 0.85
+FovCircle.Visible = false
+
+local function updateFovCircle()
+	Camera = Workspace.CurrentCamera
+	if not Camera then
+		FovCircle.Visible = false
+		return
+	end
+	local center = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+	FovCircle.Position = center
+	FovCircle.Radius = State.FovRadius
+	FovCircle.Visible = State.ShowFovCircle and (State.AimAssistEnabled or State.SilentAimEnabled)
+end
+
+-- Kandidat Model Zombie
+local function collectZombieCandidates()
+	local candidates = {}
+	local seen = {}
+
+	local folders = {}
+	for _, name in ipairs({ "Zombies", "Enemies", "Monsters", "Bosses", "Entities" }) do
+		local f = Workspace:FindFirstChild(name)
+		if f then
+			table.insert(folders, f)
+		end
+	end
+
+	local searchRoots = #folders > 0 and folders or { Workspace }
+
+	for _, root in ipairs(searchRoots) do
+		for _, desc in ipairs(root:GetDescendants()) do
+			if desc:IsA("Model") and not seen[desc] and desc ~= LocalPlayer.Character then
+				local hasHum = desc:FindFirstChildOfClass("Humanoid") ~= nil
+				local inDedicatedFolder = (#folders > 0)
+				local hasHighlight = desc:FindFirstChildWhichIsA("Highlight") ~= nil
+				if hasHum or inDedicatedFolder or hasHighlight or DeadZombieCache[desc] then
+					seen[desc] = true
+					table.insert(candidates, desc)
+				end
+			end
+		end
+	end
+
+	return candidates
+end
+
+-- Set Highlight ke Warna Putih saat Zombie Mati
+local function setDeadHighlightWhite(model)
+	if not State.WhiteHighlightOnDead or not model or not model.Parent then return end
+	local white = Color3.fromRGB(255, 255, 255)
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("Highlight") then
+			desc.FillColor = white
+			desc.OutlineColor = white
+			desc.FillTransparency = 0.45
+			desc.OutlineTransparency = 0
+		end
+	end
+end
+
+-- Hapus / Bersihkan Logika Tubuh Jatuh di Tanah (Fall Ground) pada Zombie Mati
+local function handleDeadFallGround(model)
+	if not model or not model.Parent then return end
+	if State.WhiteHighlightOnDead then
+		setDeadHighlightWhite(model)
+	end
+	if not State.ClearFallGroundOnDead then return end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.PlatformStand = false
+		hum.Sit = false
+		hum.WalkSpeed = 0
+		hum.JumpPower = 0
+		hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+		hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+	end
+
+	-- Matikan collide/anchored ragdoll sisa dan pindahkan/bersihkan logika jatuh di lantai
+	for _, part in ipairs(model:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CanCollide = false
+			part.CanTouch = false
+			part.CanQuery = false
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		elseif part:IsA("BallSocketConstraint") or part:IsA("HingeConstraint") or part:IsA("BodyGyro") or part:IsA("BodyVelocity") then
+			pcall(function()
+				part:Destroy()
+			end)
+		end
+	end
+end
+
+-- Cek Apakah Zombie Sudah Mati (dan tandai ke cache + ubah highlight jadi putih)
+local function isZombieDead(model)
+	if not model or not model:IsA("Model") or model.Parent == nil then
+		return true
+	end
+	if DeadZombieCache[model] then
+		return true
+	end
+
+	for _, attr in ipairs({ "Dead", "IsDead", "Killed", "Eliminated", "Ragdoll" }) do
+		if model:GetAttribute(attr) == true then
+			DeadZombieCache[model] = true
+			handleDeadFallGround(model)
+			return true
+		end
+	end
+
+	for _, hpAttr in ipairs({ "Health", "HP", "ZombieHealth", "CrabHealth", "FenrirHealth", "HoarfrostHealth" }) do
+		local hpVal = model:GetAttribute(hpAttr)
+		if type(hpVal) == "number" and hpVal <= 0 then
+			DeadZombieCache[model] = true
+			handleDeadFallGround(model)
+			return true
+		end
+	end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if hum.Health <= 0 or hum.MaxHealth <= 0 then
+			DeadZombieCache[model] = true
+			handleDeadFallGround(model)
+			return true
+		end
+		local state = hum:GetState()
+		if state == Enum.HumanoidStateType.Dead or state == Enum.HumanoidStateType.Physics then
+			DeadZombieCache[model] = true
+			handleDeadFallGround(model)
+			return true
+		end
+		-- Jika tubuh roboh/rebah mendatar saat health kritis atau jatuh di lantai
+		local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso")
+		if root and root:IsA("BasePart") then
+			local upDot = math.abs(root.CFrame.UpVector.Y)
+			if hum.Health <= 1 and upDot < 0.35 then
+				DeadZombieCache[model] = true
+				handleDeadFallGround(model)
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function isZombieAlive(model)
+	if not model or not model:IsA("Model") or model.Parent == nil or model == LocalPlayer.Character then
+		return false
+	end
+	if isZombieDead(model) then
+		return false
+	end
+
+	local anchor = model:FindFirstChild("HumanoidRootPart")
+		or model:FindFirstChild("UpperTorso")
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChild("Head")
+		or model.PrimaryPart
+
+	if not anchor or not anchor:IsA("BasePart") or anchor.Transparency >= 0.99 then
+		return false
+	end
+
+	return true
+end
+
+local function getAimPart(model, preferredName)
+	if preferredName == "Smart" then
+		return model:FindFirstChild("Head")
+			or model:FindFirstChild("UpperTorso")
+			or model:FindFirstChild("Torso")
+			or model:FindFirstChild("HumanoidRootPart")
+			or model.PrimaryPart
+	end
+
+	return model:FindFirstChild(preferredName)
+		or model:FindFirstChild("Head")
+		or model:FindFirstChild("UpperTorso")
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChild("HumanoidRootPart")
+		or model.PrimaryPart
+end
+
+-- Wall Check
+local function isTargetVisible(originPos, targetPart, targetModel)
+	if not State.WallCheckEnabled then
+		return true
+	end
+	if not originPos or not targetPart then
+		return false
+	end
+
+	local delta = targetPart.Position - originPos
+	local dist = delta.Magnitude
+	if dist <= 0.1 then
+		return true
+	end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local ignore = {}
+	if LocalPlayer.Character then
+		table.insert(ignore, LocalPlayer.Character)
+	end
+	if targetModel then
+		table.insert(ignore, targetModel)
+	end
+	params.FilterDescendantsInstances = ignore
+
+	local ray = Workspace:Raycast(originPos, delta.Unit * dist, params)
+	if not ray then
+		return true
+	end
+
+	if targetModel and ray.Instance:IsDescendantOf(targetModel) then
+		return true
+	end
+
+	if ray.Instance:IsA("BasePart") and (not ray.Instance.CanCollide or ray.Instance.Transparency >= 0.95) then
+		return true
+	end
+
+	return false
+end
+
+-- Target Hidup Terbaik di Dalam FOV
+local function findBestTargetInFov()
+	Camera = Workspace.CurrentCamera
+	if not Camera then return nil, nil end
+
+	local originPos = Camera.CFrame.Position
+	local screenCenter = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+
+	local bestPart = nil
+	local bestModel = nil
+	local bestScore = math.huge
+
+	for _, model in ipairs(collectZombieCandidates()) do
+		if isZombieAlive(model) then
+			local part = getAimPart(model, State.AimTargetPart)
+			if part and part:IsA("BasePart") then
+				local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+				if onScreen and screenPos.Z > 0.2 then
+					local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - screenCenter).Magnitude
+					if dist2D <= State.FovRadius and isTargetVisible(originPos, part, model) then
+						if dist2D < bestScore then
+							bestScore = dist2D
+							bestPart = part
+							bestModel = model
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestPart, bestModel
+end
+
+-- Target Hidup Terdekat dalam Radius AutoKill
+local function findNearestAutoKillTarget(hrp)
+	if not hrp then return nil, nil end
+	Camera = Workspace.CurrentCamera
+	local originPos = (Camera and Camera.CFrame.Position) or hrp.Position
+
+	local bestModel = nil
+	local bestPart = nil
+	local bestDist = State.AutoKillRadius
+
+	for _, model in ipairs(collectZombieCandidates()) do
+		if isZombieAlive(model) then
+			local part = getAimPart(model, State.AutoKillPart)
+			local anchor = model:FindFirstChild("HumanoidRootPart") or part
+			if part and anchor and part:IsA("BasePart") and anchor:IsA("BasePart") then
+				local dist3D = (anchor.Position - hrp.Position).Magnitude
+				if dist3D <= bestDist and isTargetVisible(originPos, part, model) then
+					bestDist = dist3D
+					bestModel = model
+					bestPart = part
+				end
+			end
+		end
+	end
+
+	return bestModel, bestPart
+end
+
+-- Auto Reload & Auto Shoot Hooks
+local lastAutoReloadTime = 0
+
+local function triggerAutoReload(tool)
+	if not State.AutoReloadEnabled or not tool then return end
+	if os.clock() - lastAutoReloadTime < 0.4 then return end
+
+	local needsReload = false
+	local magAttr = tool:GetAttribute("Ammo") or tool:GetAttribute("Mag") or tool:GetAttribute("CurrentAmmo")
+	if type(magAttr) == "number" and magAttr <= 0 then
+		needsReload = true
+	end
+
+	local magVal = tool:FindFirstChild("MagAmmo") or tool:FindFirstChild("Ammo")
+	if magVal and (magVal:IsA("IntValue") or magVal:IsA("NumberValue") or magVal:IsA("DoubleConstrainedValue")) then
+		if magVal.Value <= 0 then
+			needsReload = true
+		end
+	end
+
+	if needsReload or magAttr == nil then
+		lastAutoReloadTime = os.clock()
+		tool:SetAttribute("RequestReload", true)
+	end
+end
+
+local function triggerAutoShoot(zombieModel, bodyPart)
+	if not zombieModel or not bodyPart or not isZombieAlive(zombieModel) then return end
+	local char = LocalPlayer.Character
+	local tool = char and char:FindFirstChildWhichIsA("Tool")
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+		triggerAutoReload(tool)
+	end
+end
+
+local function applyWeaponMods()
+	local char = LocalPlayer.Character
+	local tool = char and char:FindFirstChildWhichIsA("Tool")
+	if not tool then return end
+
+	if State.AutoReloadEnabled then
+		triggerAutoReload(tool)
+	end
+
+	if State.AmmoNoDecrease then
+		tool:SetAttribute("AmmoNoDecrease", true)
+	else
+		tool:SetAttribute("AmmoNoDecrease", nil)
+	end
+
+	if State.DamageMultiplier > 1 then
+		tool:SetAttribute("DamageMultiplier", State.DamageMultiplier)
+	end
+end
+
+-- Visual & Performance Helpers
+local function applyLightingMods()
+	if State.NoFogEnabled then
+		Lighting.FogEnd = 1e6
+		Lighting.FogStart = 1e5
+		for _, v in ipairs(Lighting:GetChildren()) do
+			if v:IsA("Atmosphere") then
+				v.Density = 0
+			end
+		end
+	else
+		Lighting.FogEnd = SavedDefaults.FogEnd
+		Lighting.FogStart = SavedDefaults.FogStart
+		for _, v in ipairs(Lighting:GetChildren()) do
+			if v:IsA("Atmosphere") then
+				v.Density = 0.35
+			end
+		end
+	end
+
+	if State.FullbrightEnabled then
+		Lighting.Brightness = 2
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(180, 180, 180)
+		Lighting.OutdoorAmbient = Color3.fromRGB(180, 180, 180)
+	else
+		Lighting.Brightness = SavedDefaults.Brightness
+		Lighting.GlobalShadows = SavedDefaults.GlobalShadows
+		Lighting.Ambient = SavedDefaults.Ambient
+		Lighting.OutdoorAmbient = SavedDefaults.OutdoorAmbient
+	end
+end
+
+local function applyPerformanceMods()
+	if State.FpsBoostEnabled or State.AntiLagEnabled then
+		Lighting.GlobalShadows = false
+		for _, desc in ipairs(Workspace:GetDescendants()) do
+			if desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") then
+				desc.Enabled = not State.AntiLagEnabled
+			elseif desc:IsA("BasePart") and State.FpsBoostEnabled then
+				desc.Material = Enum.Material.SmoothPlastic
+				desc.CastShadow = false
+			end
+		end
+	end
+end
+
+-- Zombie ESP (Merah untuk zombie hidup, Putih untuk zombie mati jika aktif)
+local EspFolder = Instance.new("Folder")
+EspFolder.Name = "RedroseZombieESP"
+EspFolder.Parent = game:GetService("CoreGui")
+
+local function syncZombieEsp()
+	EspFolder:ClearAllChildren()
+	if not State.ZombieEspEnabled then return end
+
+	for _, model in ipairs(collectZombieCandidates()) do
+		if model and model.Parent then
+			local dead = isZombieDead(model)
+			local hl = Instance.new("Highlight")
+			hl.Name = "ZombieESP"
+			hl.Adornee = model
+			if dead and State.WhiteHighlightOnDead then
+				hl.FillColor = Color3.fromRGB(255, 255, 255)
+				hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+				hl.FillTransparency = 0.45
+			else
+				hl.FillColor = Color3.fromRGB(255, 65, 95)
+				hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+				hl.FillTransparency = 0.6
+			end
+			hl.OutlineTransparency = 0.15
+			hl.Parent = EspFolder
+		end
+	end
+end
+
+-- UI Tabs
+local CombatTab = Window:CreateTab("Combat & Gun", "crosshair")
+local ZombieTab = Window:CreateTab("Zombies", "skull")
+local MoveTab = Window:CreateTab("Movement", "zap")
+local VisualTab = Window:CreateTab("Visual & Misc", "eye")
+
+-- COMBAT TAB
+CombatTab:CreateSection("Aim & Bullet")
+
+CombatTab:CreateToggle({
+	Name = "Aim Assist Instant",
+	CurrentValue = false,
+	Callback = function(val)
+		State.AimAssistEnabled = val
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "Wall Check (Aim & Auto Kill)",
+	CurrentValue = true,
+	Callback = function(val)
+		State.WallCheckEnabled = val
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "Show Static FOV Circle",
+	CurrentValue = true,
+	Callback = function(val)
+		State.ShowFovCircle = val
+	end
+})
+
+CombatTab:CreateSlider({
+	Name = "FOV Circle Radius",
+	Range = {30, 450},
+	Increment = 5,
+	Suffix = "px",
+	CurrentValue = 150,
+	Callback = function(val)
+		State.FovRadius = val
+	end
+})
+
+CombatTab:CreateDropdown({
+	Name = "Aim Lock Part",
+	Options = {"Head", "UpperTorso", "HumanoidRootPart", "Smart"},
+	CurrentOption = {"Head"},
+	Callback = function(opt)
+		State.AimTargetPart = type(opt) == "table" and opt[1] or opt
+	end
+})
+
+CombatTab:CreateToggle({
+	Name = "Silent Aim (Target Body/Head)",
+	CurrentValue = false,
+	Callback = function(val)
+		State.SilentAimEnabled = val
+	end
+})
+
+CombatTab:CreateSlider({
+	Name = "Shoot / Hit Tick Slider",
+	Range = {0.02, 1.0},
+	Increment = 0.01,
+	Suffix = "s",
+	CurrentValue = 0.08,
+	Callback = function(val)
+		State.ShootHitInterval = val
+	end
+})
+
+CombatTab:CreateSection("Weapon Mods")
+
+local WeaponToggles = {}
+
+WeaponToggles.NoRecoil = CombatTab:CreateToggle({
+	Name = "No Recoil",
+	CurrentValue = false,
+	Callback = function(val)
+		State.NoRecoil = val
+		applyWeaponMods()
+	end
+})
+
+WeaponToggles.NoSpread = CombatTab:CreateToggle({
+	Name = "No Spread",
+	CurrentValue = false,
+	Callback = function(val)
+		State.NoSpread = val
+		applyWeaponMods()
+	end
+})
+
+WeaponToggles.AutoReload = CombatTab:CreateToggle({
+	Name = "Auto Reload",
+	CurrentValue = false,
+	Callback = function(val)
+		State.AutoReloadEnabled = val
+		applyWeaponMods()
+	end
+})
+
+WeaponToggles.AmmoNoDecrease = CombatTab:CreateToggle({
+	Name = "Ammo No Decrease",
+	CurrentValue = false,
+	Callback = function(val)
+		State.AmmoNoDecrease = val
+		applyWeaponMods()
+	end
+})
+
+CombatTab:CreateSlider({
+	Name = "Damage Multiplier",
+	Range = {1, 10},
+	Increment = 0.5,
+	Suffix = "x",
+	CurrentValue = 1,
+	Callback = function(val)
+		State.DamageMultiplier = val
+		applyWeaponMods()
+	end
+})
+
+CombatTab:CreateButton({
+	Name = "Turn On All Weapon Mods",
+	Callback = function()
+		State.NoRecoil = true
+		State.NoSpread = true
+		State.AutoReloadEnabled = true
+		State.AmmoNoDecrease = true
+		State.SilentAimEnabled = true
+		State.AimAssistEnabled = true
+		if State.DamageMultiplier < 2 then
+			State.DamageMultiplier = 2
+		end
+
+		WeaponToggles.NoRecoil:Set(true)
+		WeaponToggles.NoSpread:Set(true)
+		WeaponToggles.AutoReload:Set(true)
+		WeaponToggles.AmmoNoDecrease:Set(true)
+		applyWeaponMods()
+
+		Rayfield:Notify({
+			Title = "Weapon Mods",
+			Content = "Semua mod senjata telah diaktifkan.",
+			Duration = 3
+		})
+	end
+})
+
+-- ZOMBIE TAB
+ZombieTab:CreateSection("Zombie Controls")
+
+ZombieTab:CreateToggle({
+	Name = "Auto Kill Zombie (Radius Lock + Auto Shoot)",
+	CurrentValue = false,
+	Callback = function(val)
+		State.AutoKillEnabled = val
+	end
+})
+
+ZombieTab:CreateSlider({
+	Name = "Auto Kill Radius",
+	Range = {10, 150},
+	Increment = 5,
+	Suffix = "studs",
+	CurrentValue = 45,
+	Callback = function(val)
+		State.AutoKillRadius = val
+	end
+})
+
+ZombieTab:CreateDropdown({
+	Name = "Auto Kill Lock Part",
+	Options = {"Head", "UpperTorso", "LowerTorso", "Smart"},
+	CurrentOption = {"Head"},
+	Callback = function(opt)
+		State.AutoKillPart = type(opt) == "table" and opt[1] or opt
+	end
+})
+
+ZombieTab:CreateToggle({
+	Name = "White Highlight When Dead",
+	CurrentValue = true,
+	Callback = function(val)
+		State.WhiteHighlightOnDead = val
+	end
+})
+
+ZombieTab:CreateToggle({
+	Name = "Remove Fall Ground Logic on Dead",
+	CurrentValue = true,
+	Callback = function(val)
+		State.ClearFallGroundOnDead = val
+	end
+})
+
+ZombieTab:CreateToggle({
+	Name = "Dumb Enemy (Focus Object / Weaken)",
+	CurrentValue = false,
+	Callback = function(val)
+		State.DumbEnemyEnabled = val
+	end
+})
+
+ZombieTab:CreateInput({
+	Name = "Target Object Name (Dumb Enemy)",
+	CurrentValue = "",
+	PlaceholderText = "Contoh: ObjectivePart / Beacon",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(txt)
+		State.DumbTargetName = txt
+	end
+})
+
+ZombieTab:CreateToggle({
+	Name = "Zombie ESP",
+	CurrentValue = false,
+	Callback = function(val)
+		State.ZombieEspEnabled = val
+		syncZombieEsp()
+	end
+})
+
+-- MOVEMENT TAB
+MoveTab:CreateSection("Character Mobility")
+
+MoveTab:CreateToggle({
+	Name = "Loop WalkSpeed",
+	CurrentValue = false,
+	Callback = function(val)
+		State.LoopWalkSpeedEnabled = val
+		if not val then
+			local _, hum = getCharacterParts()
+			if hum then
+				hum.WalkSpeed = SavedDefaults.OriginalWalkSpeed
+			end
+		end
+	end
+})
+
+MoveTab:CreateSlider({
+	Name = "WalkSpeed Value",
+	Range = {16, 100},
+	Increment = 1,
+	Suffix = "ws",
+	CurrentValue = 24,
+	Callback = function(val)
+		State.WalkSpeedValue = val
+	end
+})
+
+MoveTab:CreateToggle({
+	Name = "Noclip",
+	CurrentValue = false,
+	Callback = function(val)
+		State.NoclipEnabled = val
+		if not val then
+			local char = LocalPlayer.Character
+			if char then
+				for _, part in ipairs(char:GetDescendants()) do
+					if part:IsA("BasePart") then
+						part.CanCollide = true
+					end
+				end
+			end
+		end
+	end
+})
+
+MoveTab:CreateToggle({
+	Name = "HipHeight Override",
+	CurrentValue = false,
+	Callback = function(val)
+		State.HipHeightEnabled = val
+		local _, hum = getCharacterParts()
+		if hum and not val and SavedDefaults.OriginalHipHeight then
+			hum.HipHeight = SavedDefaults.OriginalHipHeight
+		end
+	end
+})
+
+MoveTab:CreateSlider({
+	Name = "HipHeight Value",
+	Range = {0, 12},
+	Increment = 0.5,
+	Suffix = "studs",
+	CurrentValue = 2,
+	Callback = function(val)
+		State.HipHeightValue = val
+	end
+})
+
+MoveTab:CreateToggle({
+	Name = "Infinite Jump",
+	CurrentValue = false,
+	Callback = function(val)
+		State.InfJumpEnabled = val
+	end
+})
+
+MoveTab:CreateToggle({
+	Name = "No Fall Damage",
+	CurrentValue = true,
+	Callback = function(val)
+		State.NoFallDamageEnabled = val
+	end
+})
+
+-- VISUAL & MISC TAB
+VisualTab:CreateSection("Environment & Performance")
+
+VisualTab:CreateToggle({
+	Name = "No Fog",
+	CurrentValue = false,
+	Callback = function(val)
+		State.NoFogEnabled = val
+		applyLightingMods()
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "Fullbright",
+	CurrentValue = false,
+	Callback = function(val)
+		State.FullbrightEnabled = val
+		applyLightingMods()
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "Anti-Lag",
+	CurrentValue = false,
+	Callback = function(val)
+		State.AntiLagEnabled = val
+		applyPerformanceMods()
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "FPS Boost",
+	CurrentValue = false,
+	Callback = function(val)
+		State.FpsBoostEnabled = val
+		applyPerformanceMods()
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "Anti-AFK",
+	CurrentValue = false,
+	Callback = function(val)
+		State.AntiAfkEnabled = val
+	end
+})
+
+VisualTab:CreateButton({
+	Name = "Panic / Turn Off All Active Mods",
+	Callback = function()
+		for k, v in pairs(State) do
+			if type(v) == "boolean" then
+				State[k] = false
+			end
+		end
+		State.DamageMultiplier = 1
+		applyLightingMods()
+		syncZombieEsp()
+		FovCircle.Visible = false
+
+		local char, hum = getCharacterParts()
+		if hum then
+			hum.WalkSpeed = SavedDefaults.OriginalWalkSpeed
+			if SavedDefaults.OriginalHipHeight then
+				hum.HipHeight = SavedDefaults.OriginalHipHeight
+			end
+		end
+		if char then
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					part.CanCollide = true
+				end
+			end
+		end
+
+		Rayfield:Notify({
+			Title = "Panic Reset",
+			Content = "Semua fitur aktif telah dikembalikan ke kondisi normal.",
+			Duration = 3
+		})
+	end
+})
+
+-- Infinite Jump & Anti-AFK
+UserInputService.JumpRequest:Connect(function()
+	if not State.InfJumpEnabled then return end
+	local _, hum = getCharacterParts()
+	if hum and hum:GetState() ~= Enum.HumanoidStateType.Dead then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+LocalPlayer.Idled:Connect(function()
+	if not State.AntiAfkEnabled then return end
+	VirtualUser:CaptureController()
+	VirtualUser:ClickButton2(Vector2.new())
+end)
+
+local activeAutoKillModel = nil
+local activeAutoKillPart = nil
+
+-- Main Render Loop
+RunService.RenderStepped:Connect(function()
+	updateFovCircle()
+	Camera = Workspace.CurrentCamera
+
+	-- Pastikan zombie yang sudah mati terproses (highlight putih & fall ground bersih)
+	for _, model in ipairs(collectZombieCandidates()) do
+		if isZombieDead(model) then
+			handleDeadFallGround(model)
+		end
+	end
+
+	local char, hum, hrp = getCharacterParts()
+	if char and hum then
+		if State.LoopWalkSpeedEnabled then
+			hum.WalkSpeed = State.WalkSpeedValue
+			char:SetAttribute("WalkSpeed", State.WalkSpeedValue)
+		end
+
+		if State.HipHeightEnabled then
+			hum.HipHeight = State.HipHeightValue
+		end
+
+		if State.NoclipEnabled then
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					part.CanCollide = false
+				end
+			end
+		end
+	end
+
+	-- AutoKill Lock (hanya target hidup)
+	if State.AutoKillEnabled and Camera and hrp then
+		if activeAutoKillModel and activeAutoKillPart then
+			local aliveNow = isZombieAlive(activeAutoKillModel) and activeAutoKillPart.Parent ~= nil
+			local inRange = (activeAutoKillPart.Position - hrp.Position).Magnitude <= State.AutoKillRadius
+			local visible = isTargetVisible(Camera.CFrame.Position, activeAutoKillPart, activeAutoKillModel)
+			if not (aliveNow and inRange and visible) then
+				activeAutoKillModel, activeAutoKillPart = findNearestAutoKillTarget(hrp)
+			end
+		else
+			activeAutoKillModel, activeAutoKillPart = findNearestAutoKillTarget(hrp)
+		end
+
+		if activeAutoKillPart and isZombieAlive(activeAutoKillModel) then
+			Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, activeAutoKillPart.Position)
+		else
+			activeAutoKillModel = nil
+			activeAutoKillPart = nil
+		end
+	else
+		activeAutoKillModel = nil
+		activeAutoKillPart = nil
+	end
+
+	-- Aim Assist Instant (hanya target hidup di FOV)
+	if State.AimAssistEnabled and Camera then
+		local targetPart, targetModel = findBestTargetInFov()
+		if targetPart and targetModel and isZombieAlive(targetModel) then
+			local camPos = Camera.CFrame.Position
+			if State.AimAssistInstant then
+				Camera.CFrame = CFrame.lookAt(camPos, targetPart.Position)
+			else
+				Camera.CFrame = Camera.CFrame:Lerp(CFrame.lookAt(camPos, targetPart.Position), 0.35)
+			end
+		end
+	end
+end)
+
+-- Auto Shoot / Auto Reload / Dumb Enemy / ESP Loop
+task.spawn(function()
+	while true do
+		task.wait(State.ShootHitInterval)
+
+		local _, _, hrp = getCharacterParts()
+		if hrp then
+			if State.AutoKillEnabled then
+				if not activeAutoKillModel or not activeAutoKillPart or not isZombieAlive(activeAutoKillModel) then
+					activeAutoKillModel, activeAutoKillPart = findNearestAutoKillTarget(hrp)
+				end
+				if activeAutoKillModel and activeAutoKillPart and isZombieAlive(activeAutoKillModel) then
+					triggerAutoShoot(activeAutoKillModel, activeAutoKillPart)
+				end
+			end
+
+			if State.AutoReloadEnabled then
+				local char = LocalPlayer.Character
+				local tool = char and char:FindFirstChildWhichIsA("Tool")
+				triggerAutoReload(tool)
+			end
+
+			if State.DumbEnemyEnabled and State.DumbTargetName ~= "" then
+				local focusObj = Workspace:FindFirstChild(State.DumbTargetName, true)
+				if focusObj and focusObj:IsA("BasePart") then
+					for _, model in ipairs(collectZombieCandidates()) do
+						if isZombieAlive(model) then
+							model:SetAttribute("ForcedTarget", focusObj.Name)
+						end
+					end
+				end
+			end
+		end
+
+		if State.ZombieEspEnabled then
+			syncZombieEsp()
+		end
+	end
+end)
