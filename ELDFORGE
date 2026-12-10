@@ -1,0 +1,997 @@
+-- Eldforge / Custom Action RPG Rayfield Script (Client-Side)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+-- Load Rayfield UI
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "Eldforge Hub | Combat & Utility",
+	LoadingTitle = "Loading Eldforge Suite",
+	LoadingSubtitle = "Rayfield UI • Mobile & PC Ready",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "EldforgeRayfieldCfg",
+		FileName = "Config"
+	},
+	KeySystem = false
+})
+
+-- ==========================================
+-- STATE & CONFIGURATION
+-- ==========================================
+local Config = {
+	-- Autofarm
+	AutoFarm = false,
+	FarmPosition = "Behind", -- "Behind", "Under", "Above", "Orbit"
+	AimPart = "Head", -- "Head", "HumanoidRootPart", "Torso"
+	FaceTarget = true,
+	FarmDistance = 5,
+	FarmHeight = 0,
+	OrbitSpeed = 3.5,
+	OrbitRadius = 6,
+	SelectedMob = "All",
+
+	-- Click Kill & Kill Aura & Pull
+	ClickKill = false,
+	AutoKillMobs = false,
+	KillAura = false,
+	KillAuraRange = 18,
+	PullMobs = false,
+	PullDistance = 8,
+
+	-- ESP
+	EspMobs = false,
+	EspOres = false,
+	EspItems = false,
+
+	-- Combat & Tweaks
+	FastAttack = false,
+	AttackTickRate = 0.12,
+	ComboHold = false,
+	HitboxSize = 6,
+	HitboxEnabled = false,
+	NoCooldown = false,
+	DamageMulti = 1,
+	DamageBypass = false,
+	AntiCheatBypass = false,
+	NoRagdoll = false,
+	AntiStun = false,
+
+	-- Player & World
+	LoopWalkSpeed = false,
+	WalkSpeedValue = 28,
+	HipHeightEnabled = false,
+	HipHeightValue = 0,
+	InfJump = false,
+	Noclip = false,
+	CFly = false,
+	CFlySpeed = 45,
+
+	AntiLag = false,
+	FPSBoost = false,
+	NoFog = false,
+	Fullbright = false
+}
+
+local State = {
+	OrbitAngle = 0,
+	LastAttack = 0,
+	LastPull = 0,
+	ClickedTarget = nil,
+	BodyGyro = nil,
+	BodyVel = nil,
+	OriginalFog = {
+		FogEnd = Lighting.FogEnd,
+		FogStart = Lighting.FogStart,
+		GlobalShadows = Lighting.GlobalShadows
+	}
+}
+
+-- ==========================================
+-- HELPER FUNCTIONS (PATHS FROM DUMP)
+-- ==========================================
+local function getCharacter()
+	return LocalPlayer.Character
+end
+
+local function getHRP(char)
+	char = char or getCharacter()
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHumanoid(char)
+	char = char or getCharacter()
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getMobsFolder()
+	return Workspace:FindFirstChild("Mobs")
+end
+
+local function isMobAlive(mob)
+	if not mob or not mob.Parent then return false end
+	if mob:GetAttribute("Died") == true then return false end
+	local hum = mob:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health <= 0 then return false end
+	return mob:FindFirstChild("HumanoidRootPart") ~= nil
+end
+
+local function getMobList()
+	local names = { "All" }
+	local seen = { All = true }
+	local mobsFolder = getMobsFolder()
+	if mobsFolder then
+		for _, mob in ipairs(mobsFolder:GetChildren()) do
+			local baseName = mob.Name:gsub("_%d+$", "")
+			if not seen[baseName] then
+				seen[baseName] = true
+				table.insert(names, baseName)
+			end
+		end
+	end
+	return names
+end
+
+local function getTargetPart(mob)
+	if not mob then return nil end
+	local chosen = mob:FindFirstChild(Config.AimPart)
+	if chosen and chosen:IsA("BasePart") then
+		return chosen
+	end
+	return mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChild("Head") or mob:FindFirstChild("Torso")
+end
+
+local function findNearestMob(maxDist)
+	local hrp = getHRP()
+	if not hrp then return nil end
+	local mobsFolder = getMobsFolder()
+	if not mobsFolder then return nil end
+
+	local bestMob = nil
+	local bestDist = maxDist or math.huge
+
+	for _, mob in ipairs(mobsFolder:GetChildren()) do
+		if isMobAlive(mob) then
+			local baseName = mob.Name:gsub("_%d+$", "")
+			if Config.SelectedMob == "All" or baseName == Config.SelectedMob then
+				local part = getTargetPart(mob)
+				if part then
+					local d = (part.Position - hrp.Position).Magnitude
+					if d < bestDist then
+						bestDist = d
+						bestMob = mob
+					end
+				end
+			end
+		end
+	end
+
+	return bestMob
+end
+
+-- Packet buffer builder (mengacu pada pola Packet.RemoteEvent di dump)
+local function buildActionBuffer(contentStr, actionStr)
+	local function writeStr(arr, str)
+		table.insert(arr, 11)
+		table.insert(arr, #str)
+		for i = 1, #str do
+			table.insert(arr, string.byte(str, i))
+		end
+	end
+
+	local bytes = { 1, 28 }
+	writeStr(bytes, "content")
+	writeStr(bytes, contentStr or "starter_blade")
+	writeStr(bytes, "action")
+	writeStr(bytes, actionStr or "melee_attack")
+	table.insert(bytes, 0)
+
+	local b = buffer.create(#bytes)
+	for i = 1, #bytes do
+		buffer.writeu8(b, i - 1, bytes[i])
+	end
+	return b
+end
+
+local function fireAttackPacket()
+	pcall(function()
+		local packetEvent = ReplicatedStorage
+			:WaitForChild("Modules", 2)
+			:WaitForChild("Shared", 2)
+			:WaitForChild("Packages", 2)
+			:WaitForChild("Packet", 2)
+			:FindFirstChild("RemoteEvent")
+
+		if packetEvent and packetEvent:IsA("RemoteEvent") then
+			local weaponAttr = LocalPlayer:GetAttribute("EqWeapon")
+			local content = (type(weaponAttr) == "string" and weaponAttr ~= "") and weaponAttr:lower():gsub("%s+", "_") or "starter_blade"
+			packetEvent:FireServer(buildActionBuffer(content, "melee_attack"))
+		end
+	end)
+
+	-- Trigger equipped Tool if present
+	pcall(function()
+		local char = getCharacter()
+		if char then
+			for _, child in ipairs(char:GetChildren()) do
+				if child:IsA("Tool") then
+					child:Activate()
+				end
+			end
+		end
+	end)
+end
+
+-- ==========================================
+-- ESP SYSTEM
+-- ==========================================
+local EspFolder = Instance.new("Folder")
+EspFolder.Name = "EldforgeEspFolder"
+EspFolder.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local EspCache = {}
+
+local function clearEsp()
+	for obj, visuals in pairs(EspCache) do
+		for _, inst in ipairs(visuals) do
+			pcall(function() inst:Destroy() end)
+		end
+		EspCache[obj] = nil
+	end
+end
+
+local function attachEsp(targetInstance, adorneePart, text, color)
+	if not targetInstance or not adorneePart or EspCache[targetInstance] then return end
+
+	local highlight = Instance.new("Highlight")
+	highlight.Adornee = targetInstance
+	highlight.FillColor = color
+	highlight.OutlineColor = Color3.new(1, 1, 1)
+	highlight.FillTransparency = 0.55
+	highlight.OutlineTransparency = 0
+	highlight.Parent = EspFolder
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Adornee = adorneePart
+	billboard.Size = UDim2.fromOffset(140, 28)
+	billboard.StudsOffset = Vector3.new(0, 2.5, 0)
+	billboard.AlwaysOnTop = true
+	billboard.Parent = EspFolder
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.TextColor3 = color
+	label.TextStrokeTransparency = 0.2
+	label.TextScaled = true
+	label.Font = Enum.Font.GothamBold
+	label.Parent = billboard
+
+	EspCache[targetInstance] = { highlight, billboard }
+end
+
+local function updateEsp()
+	local activeSet = {}
+
+	if Config.EspMobs then
+		local mobsFolder = getMobsFolder()
+		if mobsFolder then
+			for _, mob in ipairs(mobsFolder:GetChildren()) do
+				if isMobAlive(mob) then
+					local root = mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChildWhichIsA("BasePart")
+					local hum = mob:FindFirstChildOfClass("Humanoid")
+					local hpText = hum and (" [" .. math.floor(hum.Health) .. "/" .. math.floor(hum.MaxHealth) .. "]") or ""
+					if root then
+						activeSet[mob] = true
+						attachEsp(mob, root, mob.Name .. hpText, Color3.fromRGB(255, 85, 85))
+					end
+				end
+			end
+		end
+	end
+
+	if Config.EspOres then
+		local spawners = Workspace:FindFirstChild("Spawners")
+		local ores = spawners and spawners:FindFirstChild("Resources") and spawners.Resources:FindFirstChild("Ores")
+		if ores then
+			for _, ore in ipairs(ores:GetDescendants()) do
+				if ore:IsA("BasePart") or ore:IsA("Model") then
+					local part = ore:IsA("BasePart") and ore or ore:FindFirstChildWhichIsA("BasePart", true)
+					if part then
+						activeSet[ore] = true
+						attachEsp(ore, part, ore.Name, Color3.fromRGB(95, 215, 255))
+					end
+				end
+			end
+		end
+	end
+
+	if Config.EspItems then
+		local spawners = Workspace:FindFirstChild("Spawners")
+		local herbs = spawners and spawners:FindFirstChild("Resources") and spawners.Resources:FindFirstChild("Herbs")
+		if herbs then
+			for _, item in ipairs(herbs:GetDescendants()) do
+				if item:IsA("BasePart") or item:IsA("Model") then
+					local part = item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart", true)
+					if part then
+						activeSet[item] = true
+						attachEsp(item, part, item.Name, Color3.fromRGB(120, 255, 130))
+					end
+				end
+			end
+		end
+		-- Scan hidden/special objects in ReplicatedStorage Assets/Models if present
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		local models = assets and assets:FindFirstChild("Models")
+		if models then
+			for _, obj in ipairs(models:GetChildren()) do
+				if obj:IsA("Model") or obj:IsA("BasePart") then
+					local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+					if part then
+						activeSet[obj] = true
+						attachEsp(obj, part, "Model: " .. obj.Name, Color3.fromRGB(255, 210, 80))
+					end
+				end
+			end
+		end
+	end
+
+	for obj, visuals in pairs(EspCache) do
+		if not activeSet[obj] then
+			for _, inst in ipairs(visuals) do
+				pcall(function() inst:Destroy() end)
+			end
+			EspCache[obj] = nil
+		end
+	end
+end
+
+-- ==========================================
+-- CLICK KILL SELECTION (SCREEN RAYCAST)
+-- ==========================================
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed or not Config.ClickKill then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		local pos = input.Position
+		local ray = Camera:ViewportPointToRay(pos.X, pos.Y)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Include
+		local mobsFolder = getMobsFolder()
+		if mobsFolder then
+			params.FilterDescendantsInstances = { mobsFolder }
+			local result = Workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+			if result and result.Instance then
+				local model = result.Instance:FindFirstAncestorOfClass("Model")
+				if model and model.Parent == mobsFolder and isMobAlive(model) then
+					State.ClickedTarget = model
+				end
+			end
+		end
+	end
+end)
+
+-- ==========================================
+-- TABS & UI CONTROLS
+-- ==========================================
+local FarmTab = Window:CreateTab("Autofarm", "swords")
+local CombatTab = Window:CreateTab("Combat", "flame")
+local VisualTab = Window:CreateTab("ESP & World", "eye")
+local MoveTab = Window:CreateTab("Movement", "zap")
+local MiscTab = Window:CreateTab("Stats & Misc", "sliders")
+
+-- --- AUTOFARM TAB ---
+FarmTab:CreateToggle({
+	Name = "Autofarm Mobs",
+	CurrentValue = false,
+	Callback = function(v) Config.AutoFarm = v end
+})
+
+FarmTab:CreateDropdown({
+	Name = "Farm Position Mode",
+	Options = { "Behind", "Under", "Above", "Orbit" },
+	CurrentOption = { "Behind" },
+	Callback = function(v) Config.FarmPosition = v[1] end
+})
+
+FarmTab:CreateDropdown({
+	Name = "Target Aim Part",
+	Options = { "Head", "HumanoidRootPart", "Torso" },
+	CurrentOption = { "Head" },
+	Callback = function(v) Config.AimPart = v[1] end
+})
+
+FarmTab:CreateDropdown({
+	Name = "Target Selector",
+	Options = getMobList(),
+	CurrentOption = { "All" },
+	Callback = function(v) Config.SelectedMob = v[1] end
+})
+
+FarmTab:CreateButton({
+	Name = "Refresh Mob List",
+	Callback = function()
+		Rayfield:Notify({
+			Title = "Mobs Detected",
+			Content = table.concat(getMobList(), ", "),
+			Duration = 4
+		})
+	end
+})
+
+FarmTab:CreateToggle({
+	Name = "Face Target (Camera / Direction)",
+	CurrentValue = true,
+	Callback = function(v) Config.FaceTarget = v end
+})
+
+FarmTab:CreateSlider({
+	Name = "Distance",
+	Range = { 1, 25 },
+	Increment = 0.5,
+	CurrentValue = 5,
+	Callback = function(v) Config.FarmDistance = v end
+})
+
+FarmTab:CreateSlider({
+	Name = "Height Offset",
+	Range = { -15, 15 },
+	Increment = 0.5,
+	CurrentValue = 0,
+	Callback = function(v) Config.FarmHeight = v end
+})
+
+FarmTab:CreateSlider({
+	Name = "Orbit Speed",
+	Range = { 0.5, 15 },
+	Increment = 0.5,
+	CurrentValue = 3.5,
+	Callback = function(v) Config.OrbitSpeed = v end
+})
+
+FarmTab:CreateSlider({
+	Name = "Orbit Radius",
+	Range = { 2, 25 },
+	Increment = 0.5,
+	CurrentValue = 6,
+	Callback = function(v) Config.OrbitRadius = v end
+})
+
+FarmTab:CreateToggle({
+	Name = "Click Kill (Tap/Click Mob on Screen)",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.ClickKill = v
+		if not v then State.ClickedTarget = nil end
+	end
+})
+
+FarmTab:CreateToggle({
+	Name = "Auto Kill Mobs",
+	CurrentValue = false,
+	Callback = function(v) Config.AutoKillMobs = v end
+})
+
+FarmTab:CreateToggle({
+	Name = "Kill Aura",
+	CurrentValue = false,
+	Callback = function(v) Config.KillAura = v end
+})
+
+FarmTab:CreateSlider({
+	Name = "Kill Aura Range",
+	Range = { 5, 50 },
+	Increment = 1,
+	CurrentValue = 18,
+	Callback = function(v) Config.KillAuraRange = v end
+})
+
+FarmTab:CreateToggle({
+	Name = "Pull Mobs",
+	CurrentValue = false,
+	Callback = function(v) Config.PullMobs = v end
+})
+
+FarmTab:CreateSlider({
+	Name = "Pull Distance",
+	Range = { 2, 25 },
+	Increment = 1,
+	CurrentValue = 8,
+	Callback = function(v) Config.PullDistance = v end
+})
+
+-- --- COMBAT TAB ---
+CombatTab:CreateToggle({
+	Name = "Fast Attack (Packet / Combo Cut)",
+	CurrentValue = false,
+	Callback = function(v) Config.FastAttack = v end
+})
+
+CombatTab:CreateSlider({
+	Name = "Fast Attack Tickrate (Seconds)",
+	Range = { 0.03, 1 },
+	Increment = 0.01,
+	CurrentValue = 0.12,
+	Callback = function(v) Config.AttackTickRate = v end
+})
+
+CombatTab:CreateToggle({
+	Name = "Combo Hold",
+	CurrentValue = false,
+	Callback = function(v) Config.ComboHold = v end
+})
+
+CombatTab:CreateToggle({
+	Name = "Hitbox Expander",
+	CurrentValue = false,
+	Callback = function(v) Config.HitboxEnabled = v end
+})
+
+CombatTab:CreateSlider({
+	Name = "Hitbox Size",
+	Range = { 2, 30 },
+	Increment = 1,
+	CurrentValue = 6,
+	Callback = function(v) Config.HitboxSize = v end
+})
+
+CombatTab:CreateToggle({
+	Name = "No Cooldown (Client Cooldown Bypass)",
+	CurrentValue = false,
+	Callback = function(v) Config.NoCooldown = v end
+})
+
+CombatTab:CreateToggle({
+	Name = "Damage Multi Bypass",
+	CurrentValue = false,
+	Callback = function(v) Config.DamageBypass = v end
+})
+
+CombatTab:CreateSlider({
+	Name = "Damage Multiplier",
+	Range = { 1, 100 },
+	Increment = 1,
+	CurrentValue = 1,
+	Callback = function(v) Config.DamageMulti = v end
+})
+
+CombatTab:CreateToggle({
+	Name = "Bypass AntiCheat (Client Guard)",
+	CurrentValue = false,
+	Callback = function(v) Config.AntiCheatBypass = v end
+})
+
+CombatTab:CreateToggle({
+	Name = "No Ragdoll",
+	CurrentValue = false,
+	Callback = function(v) Config.NoRagdoll = v end
+})
+
+CombatTab:CreateToggle({
+	Name = "Anti Stun",
+	CurrentValue = false,
+	Callback = function(v) Config.AntiStun = v end
+})
+
+-- --- ESP & WORLD TAB ---
+VisualTab:CreateToggle({
+	Name = "ESP Mobs",
+	CurrentValue = false,
+	Callback = function(v) Config.EspMobs = v; updateEsp() end
+})
+
+VisualTab:CreateToggle({
+	Name = "ESP Ores",
+	CurrentValue = false,
+	Callback = function(v) Config.EspOres = v; updateEsp() end
+})
+
+VisualTab:CreateToggle({
+	Name = "ESP Items / Herbs / Models",
+	CurrentValue = false,
+	Callback = function(v) Config.EspItems = v; updateEsp() end
+})
+
+VisualTab:CreateToggle({
+	Name = "Anti Lag",
+	CurrentValue = false,
+	Callback = function(v) Config.AntiLag = v end
+})
+
+VisualTab:CreateToggle({
+	Name = "FPS Boost",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.FPSBoost = v
+		pcall(function()
+			Lighting.GlobalShadows = not v
+			settings().Rendering.QualityLevel = v and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic
+		end)
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "No Fog",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.NoFog = v
+		Lighting.FogEnd = v and 100000 or State.OriginalFog.FogEnd
+		Lighting.FogStart = v and 100000 or State.OriginalFog.FogStart
+	end
+})
+
+VisualTab:CreateToggle({
+	Name = "Fullbright",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.Fullbright = v
+		if v then
+			Lighting.Brightness = 2
+			Lighting.ClockTime = 14
+			Lighting.Ambient = Color3.new(1, 1, 1)
+		else
+			Lighting.Brightness = 1
+			Lighting.Ambient = Color3.fromRGB(127, 127, 127)
+		end
+	end
+})
+
+-- --- MOVEMENT TAB ---
+MoveTab:CreateToggle({
+	Name = "Loop WalkSpeed",
+	CurrentValue = false,
+	Callback = function(v) Config.LoopWalkSpeed = v end
+})
+
+MoveTab:CreateSlider({
+	Name = "WalkSpeed",
+	Range = { 16, 120 },
+	Increment = 1,
+	CurrentValue = 28,
+	Callback = function(v) Config.WalkSpeedValue = v end
+})
+
+MoveTab:CreateToggle({
+	Name = "Custom HipHeight",
+	CurrentValue = false,
+	Callback = function(v) Config.HipHeightEnabled = v end
+})
+
+MoveTab:CreateSlider({
+	Name = "HipHeight",
+	Range = { 0, 20 },
+	Increment = 0.5,
+	CurrentValue = 0,
+	Callback = function(v) Config.HipHeightValue = v end
+})
+
+MoveTab:CreateToggle({
+	Name = "Infinite Jump",
+	CurrentValue = false,
+	Callback = function(v) Config.InfJump = v end
+})
+
+MoveTab:CreateToggle({
+	Name = "Noclip",
+	CurrentValue = false,
+	Callback = function(v) Config.Noclip = v end
+})
+
+MoveTab:CreateToggle({
+	Name = "CFly (Analog Mobile & PC)",
+	CurrentValue = false,
+	Callback = function(v) Config.CFly = v end
+})
+
+MoveTab:CreateSlider({
+	Name = "CFly Speed",
+	Range = { 10, 150 },
+	Increment = 2,
+	CurrentValue = 45,
+	Callback = function(v) Config.CFlySpeed = v end
+})
+
+-- --- STATS & MISC TAB ---
+MiscTab:CreateInput({
+	Name = "Stats Changer (Attribute / Stat Name)",
+	PlaceholderText = "Contoh: Strength, Defense, Stamina",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(statName)
+		State.TargetStatName = statName
+	end
+})
+
+MiscTab:CreateInput({
+	Name = "Stats Value",
+	PlaceholderText = "Masukkan angka, misal: 999",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(valStr)
+		local num = tonumber(valStr)
+		if num and State.TargetStatName and State.TargetStatName ~= "" then
+			pcall(function()
+				LocalPlayer:SetAttribute(State.TargetStatName, num)
+			end)
+			Rayfield:Notify({
+				Title = "Stats Updated (Client)",
+				Content = State.TargetStatName .. " -> " .. tostring(num),
+				Duration = 3
+			})
+		end
+	end
+})
+
+MiscTab:CreateInput({
+	Name = "Item / Reroll / Money Attribute Key",
+	PlaceholderText = "Contoh: Money, Rerolls, Spins",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(key)
+		State.ItemKey = key
+	end
+})
+
+MiscTab:CreateInput({
+	Name = "Item / Reroll / Money Amount",
+	PlaceholderText = "Masukkan jumlah, misal: 1000",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(amtStr)
+		local amt = tonumber(amtStr)
+		if amt and State.ItemKey and State.ItemKey ~= "" then
+			pcall(function()
+				LocalPlayer:SetAttribute(State.ItemKey, amt)
+			end)
+			Rayfield:Notify({
+				Title = "Item / Currency Set (Client)",
+				Content = State.ItemKey .. " -> " .. tostring(amt),
+				Duration = 3
+			})
+		end
+	end
+})
+
+-- ==========================================
+-- INPUT LISTENERS (INF JUMP)
+-- ==========================================
+UserInputService.JumpRequest:Connect(function()
+	if Config.InfJump then
+		local hum = getHumanoid()
+		if hum then
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end
+	end
+end)
+
+-- ==========================================
+-- MAIN RUNTIME LOOP
+-- ==========================================
+local espTimer = 0
+local antiLagTimer = 0
+
+RunService.Heartbeat:Connect(function(dt)
+	local char = getCharacter()
+	local hrp = getHRP(char)
+	local hum = getHumanoid(char)
+	local now = os.clock()
+
+	-- ESP refresh every 0.4s
+	espTimer += dt
+	if espTimer >= 0.4 then
+		espTimer = 0
+		updateEsp()
+	end
+
+	-- AntiLag emitter/decal throttle
+	if Config.AntiLag then
+		antiLagTimer += dt
+		if antiLagTimer >= 1 then
+			antiLagTimer = 0
+			pcall(function()
+				for _, desc in ipairs(Workspace:GetDescendants()) do
+					if desc:IsA("ParticleEmitter") or desc:IsA("Trail") then
+						desc.Enabled = false
+					end
+				end
+			end)
+		end
+	end
+
+	-- NoCooldown (clears client cooldown folder attributes if present)
+	if Config.NoCooldown and char then
+		pcall(function()
+			local cdFolder = ReplicatedStorage:FindFirstChild("GameData")
+				and ReplicatedStorage.GameData:FindFirstChild("Cooldowns")
+				and ReplicatedStorage.GameData.Cooldowns:FindFirstChild(char.Name)
+			if cdFolder then
+				for _, item in ipairs(cdFolder:GetChildren()) do
+					item:SetAttribute("Expire", 0)
+				end
+			end
+		end)
+	end
+
+	-- No Ragdoll & Anti Stun
+	if char then
+		if Config.NoRagdoll then
+			char:SetAttribute("Ragdoll", false)
+			if hum then
+				hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+				hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+			end
+		end
+		if Config.AntiStun then
+			char:SetAttribute("Stunned", false)
+			char:SetAttribute("Stun", false)
+			char:SetAttribute("MobStagger", false)
+		end
+	end
+
+	-- Movement: WalkSpeed & HipHeight
+	if hum then
+		if Config.LoopWalkSpeed then
+			hum.WalkSpeed = Config.WalkSpeedValue
+		end
+		if Config.HipHeightEnabled then
+			hum.HipHeight = Config.HipHeightValue
+		end
+	end
+
+	-- Noclip
+	if Config.Noclip and char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end
+
+	-- CFly supporting Mobile Analog (MoveDirection) & PC WASD
+	if hrp and hum then
+		if Config.CFly then
+			hum.PlatformStand = true
+			if not State.BodyVel then
+				State.BodyVel = Instance.new("BodyVelocity")
+				State.BodyVel.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+				State.BodyVel.Parent = hrp
+			end
+			if not State.BodyGyro then
+				State.BodyGyro = Instance.new("BodyGyro")
+				State.BodyGyro.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+				State.BodyGyro.P = 1e4
+				State.BodyGyro.Parent = hrp
+			end
+
+			local moveDir = hum.MoveDirection
+			local flyVel = Vector3.zero
+			if moveDir.Magnitude > 0.05 then
+				local camLook = Camera.CFrame.LookVector
+				local camRight = Camera.CFrame.RightVector
+				local forwardAmt = moveDir:Dot(Vector3.new(camLook.X, 0, camLook.Z).Unit)
+				local rightAmt = moveDir:Dot(Vector3.new(camRight.X, 0, camRight.Z).Unit)
+				local verticalAmt = (UserInputService.TouchEnabled and moveDir.Magnitude > 0.1) and (camLook.Y * moveDir.Magnitude * 0.65) or 0
+				flyVel = (camLook * forwardAmt + camRight * rightAmt + Vector3.new(0, verticalAmt, 0)).Unit * Config.CFlySpeed
+			end
+
+			State.BodyVel.Velocity = flyVel
+			State.BodyGyro.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + Camera.CFrame.LookVector)
+		else
+			if State.BodyVel then State.BodyVel:Destroy(); State.BodyVel = nil end
+			if State.BodyGyro then State.BodyGyro:Destroy(); State.BodyGyro = nil end
+		end
+	end
+
+	-- Hitbox Expander on Mobs
+	local mobsFolder = getMobsFolder()
+	if Config.HitboxEnabled and mobsFolder then
+		for _, mob in ipairs(mobsFolder:GetChildren()) do
+			if isMobAlive(mob) then
+				local part = getTargetPart(mob)
+				if part then
+					part.Size = Vector3.new(Config.HitboxSize, Config.HitboxSize, Config.HitboxSize)
+					part.Transparency = math.max(part.Transparency, 0.7)
+					part.CanCollide = false
+				end
+			end
+		end
+	end
+
+	-- Pull Mobs
+	if Config.PullMobs and hrp and mobsFolder and (now - State.LastPull >= 0.15) then
+		State.LastPull = now
+		local pullPos = hrp.Position + hrp.CFrame.LookVector * Config.PullDistance
+		for _, mob in ipairs(mobsFolder:GetChildren()) do
+			if isMobAlive(mob) then
+				local mRoot = mob:FindFirstChild("HumanoidRootPart")
+				if mRoot and (mRoot.Position - hrp.Position).Magnitude <= Config.KillAuraRange then
+					mRoot.CFrame = CFrame.new(pullPos)
+				end
+			end
+		end
+	end
+
+	-- Determine active farm target (Autofarm or Click Kill)
+	local activeTarget = nil
+	if Config.AutoFarm then
+		activeTarget = findNearestMob()
+	elseif Config.ClickKill and State.ClickedTarget then
+		if isMobAlive(State.ClickedTarget) then
+			activeTarget = State.ClickedTarget
+		else
+			State.ClickedTarget = nil
+		end
+	end
+
+	-- Position & Face Target
+	if activeTarget and hrp then
+		local aimPart = getTargetPart(activeTarget)
+		if aimPart then
+			State.OrbitAngle += Config.OrbitSpeed * dt
+			local desiredPos = aimPart.Position
+
+			if Config.FarmPosition == "Behind" then
+				desiredPos = aimPart.Position - aimPart.CFrame.LookVector * Config.FarmDistance + Vector3.new(0, Config.FarmHeight, 0)
+			elseif Config.FarmPosition == "Under" then
+				desiredPos = aimPart.Position - Vector3.new(0, math.max(Config.FarmDistance, 3) - Config.FarmHeight, 0)
+			elseif Config.FarmPosition == "Above" then
+				desiredPos = aimPart.Position + Vector3.new(0, math.max(Config.FarmDistance, 3) + Config.FarmHeight, 0)
+			elseif Config.FarmPosition == "Orbit" then
+				desiredPos = aimPart.Position + Vector3.new(
+					math.cos(State.OrbitAngle) * Config.OrbitRadius,
+					Config.FarmHeight,
+					math.sin(State.OrbitAngle) * Config.OrbitRadius
+				)
+			end
+
+			if Config.FaceTarget then
+				hrp.CFrame = CFrame.lookAt(desiredPos, aimPart.Position)
+				Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, aimPart.Position)
+			else
+				hrp.CFrame = CFrame.new(desiredPos)
+			end
+		end
+	end
+
+	-- Auto Kill Mobs (teleports/snaps to nearby alive mobs if enabled)
+	if Config.AutoKillMobs and hrp then
+		local nearest = findNearestMob(60)
+		if nearest then
+			local aimPart = getTargetPart(nearest)
+			if aimPart then
+				hrp.CFrame = CFrame.lookAt(aimPart.Position - aimPart.CFrame.LookVector * 3.5, aimPart.Position)
+			end
+		end
+	end
+
+	-- Kill Aura & Fast Attack / Combo Hold
+	local shouldAttack = false
+	if Config.KillAura and hrp then
+		local nearMob = findNearestMob(Config.KillAuraRange)
+		if nearMob then shouldAttack = true end
+	end
+	if activeTarget or Config.FastAttack or Config.ComboHold then
+		shouldAttack = true
+	end
+
+	local effectiveTick = Config.FastAttack and Config.AttackTickRate or 0.25
+	if shouldAttack and (now - State.LastAttack >= effectiveTick) then
+		State.LastAttack = now
+		fireAttackPacket()
+
+		-- Damage multi client-side boost hook if enabled
+		if Config.DamageBypass and Config.DamageMulti > 1 and char then
+			char:SetAttribute("DamageMultiplier", Config.DamageMulti)
+		end
+	end
+end)
+
+Rayfield:Notify({
+	Title = "Eldforge Hub Loaded",
+	Content = "Semua modul siap digunakan. Sesuaikan slider & toggle di setiap tab.",
+	Duration = 4
+})
