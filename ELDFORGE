@@ -33,17 +33,15 @@ local Config = {
 	FarmPosition = "Behind", -- "Behind", "Under", "Above", "Orbit"
 	AimPart = "Head", -- "Head", "HumanoidRootPart", "Torso"
 	FaceTarget = true,
-	FarmDistance = 5,
+	FarmDistance = 6,
 	FarmHeight = 0,
 	OrbitSpeed = 3.5,
 	OrbitRadius = 6,
 	SelectedMob = "All",
 
-	-- Click Kill & Kill Aura & Pull
+	-- Click Kill & Auto Kill & Pull
 	ClickKill = false,
 	AutoKillMobs = false,
-	KillAura = false,
-	KillAuraRange = 18,
 	PullMobs = false,
 	PullDistance = 8,
 
@@ -66,6 +64,7 @@ local Config = {
 	AntiStun = false,
 
 	-- Player & World
+	InfStamina = false,
 	LoopWalkSpeed = false,
 	WalkSpeedValue = 28,
 	HipHeightEnabled = false,
@@ -85,9 +84,13 @@ local State = {
 	OrbitAngle = 0,
 	LastAttack = 0,
 	LastPull = 0,
+	SwingStep = 1, -- 1 -> 2 -> 3 loop
+	SwingTracks = {},
 	ClickedTarget = nil,
 	BodyGyro = nil,
 	BodyVel = nil,
+	TargetStatName = nil,
+	ItemKey = nil,
 	OriginalFog = {
 		FogEnd = Lighting.FogEnd,
 		FogStart = Lighting.FogStart,
@@ -110,6 +113,11 @@ end
 local function getHumanoid(char)
 	char = char or getCharacter()
 	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getAnimator(hum)
+	hum = hum or getHumanoid()
+	return hum and hum:FindFirstChildOfClass("Animator")
 end
 
 local function getMobsFolder()
@@ -177,6 +185,89 @@ local function findNearestMob(maxDist)
 	return bestMob
 end
 
+-- ==========================================
+-- SWING 1/2/3 LOOP & FAST ATTACK CUTTER
+-- ==========================================
+local function isAttackTrack(track)
+	if not track or not track.Animation then return false end
+	local n = track.Animation.Name:lower()
+	local p = track.Animation:GetFullName():lower()
+	return n:find("swing") ~= nil
+		or n:find("slash") ~= nil
+		or n:find("attack") ~= nil
+		or n:find("combo") ~= nil
+		or p:find("skillanimations") ~= nil
+		or p:find("blades") ~= nil
+end
+
+local function collectSwingTracks(animator)
+	if not animator then return {} end
+	local list = {}
+	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+		if isAttackTrack(track) then
+			table.insert(list, track)
+		end
+	end
+	return list
+end
+
+local function stepSwingAnimation(hum)
+	local animator = getAnimator(hum)
+	if not animator then return end
+
+	local playing = collectSwingTracks(animator)
+	for _, tr in ipairs(playing) do
+		table.insert(State.SwingTracks, tr)
+	end
+
+	-- Bersihkan track yang sudah berhenti
+	local clean = {}
+	for _, tr in ipairs(State.SwingTracks) do
+		if tr.IsPlaying then
+			table.insert(clean, tr)
+		end
+	end
+	State.SwingTracks = clean
+
+	if #clean > 0 then
+		-- Cut / percepat track yang sedang berjalan agar tidak menggantung
+		for _, tr in ipairs(clean) do
+			pcall(function()
+				tr:AdjustSpeed(Config.FastAttack and 3.5 or 1.4)
+				if Config.FastAttack and tr.Length > 0 and tr.TimePosition < tr.Length * 0.75 then
+					tr.TimePosition = tr.Length * 0.75
+				end
+			end)
+		end
+
+		-- Pilih track sesuai urutan 1 -> 2 -> 3
+		local chosenIdx = ((State.SwingStep - 1) % #clean) + 1
+		local targetTrack = clean[chosenIdx]
+
+		pcall(function()
+			if Config.ComboHold then
+				-- Tahan/ulang pada fase serangan aktif
+				targetTrack.Looped = true
+				if not targetTrack.IsPlaying then
+					targetTrack:Play(0.02, 1, Config.FastAttack and 3.2 or 1.2)
+				else
+					targetTrack:AdjustSpeed(Config.FastAttack and 3.2 or 1.2)
+					if targetTrack.Length > 0 and targetTrack.TimePosition > targetTrack.Length * 0.7 then
+						targetTrack.TimePosition = targetTrack.Length * 0.25
+					end
+				end
+			else
+				targetTrack.Looped = false
+				targetTrack:Stop(0.02)
+				targetTrack:Play(0.02, 1, Config.FastAttack and 3.5 or 1.2)
+				State.SwingStep = (State.SwingStep % 3) + 1
+			end
+		end)
+	else
+		State.SwingStep = (State.SwingStep % 3) + 1
+	end
+end
+
 -- Packet buffer builder (mengacu pada pola Packet.RemoteEvent di dump)
 local function buildActionBuffer(contentStr, actionStr)
 	local function writeStr(arr, str)
@@ -202,6 +293,9 @@ local function buildActionBuffer(contentStr, actionStr)
 end
 
 local function fireAttackPacket()
+	local hum = getHumanoid()
+	stepSwingAnimation(hum)
+
 	pcall(function()
 		local packetEvent = ReplicatedStorage
 			:WaitForChild("Modules", 2)
@@ -217,7 +311,6 @@ local function fireAttackPacket()
 		end
 	end)
 
-	-- Trigger equipped Tool if present
 	pcall(function()
 		local char = getCharacter()
 		if char then
@@ -231,6 +324,45 @@ local function fireAttackPacket()
 end
 
 -- ==========================================
+-- POSITION CALCULATOR (DISTANCE & HEIGHT FIX)
+-- ==========================================
+local function computeFarmCFrame(aimPart, dt)
+	local origin = aimPart.Position
+	local look = aimPart.CFrame.LookVector
+	local flatLook = Vector3.new(look.X, 0, look.Z)
+	if flatLook.Magnitude < 0.001 then
+		flatLook = Vector3.new(0, 0, -1)
+	else
+		flatLook = flatLook.Unit
+	end
+
+	local dist = math.max(0.5, Config.FarmDistance)
+	local height = Config.FarmHeight
+	local pos = origin
+
+	if Config.FarmPosition == "Behind" then
+		pos = origin - flatLook * dist + Vector3.new(0, height, 0)
+	elseif Config.FarmPosition == "Under" then
+		pos = origin + Vector3.new(0, height - dist, 0)
+	elseif Config.FarmPosition == "Above" then
+		pos = origin + Vector3.new(0, height + dist, 0)
+	elseif Config.FarmPosition == "Orbit" then
+		State.OrbitAngle += Config.OrbitSpeed * dt
+		local rad = math.max(1, Config.OrbitRadius)
+		pos = origin + Vector3.new(
+			math.cos(State.OrbitAngle) * rad,
+			height,
+			math.sin(State.OrbitAngle) * rad
+		)
+	end
+
+	if Config.FaceTarget then
+		return CFrame.lookAt(pos, origin)
+	end
+	return CFrame.new(pos)
+end
+
+-- ==========================================
 -- ESP SYSTEM
 -- ==========================================
 local EspFolder = Instance.new("Folder")
@@ -238,15 +370,6 @@ EspFolder.Name = "EldforgeEspFolder"
 EspFolder.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local EspCache = {}
-
-local function clearEsp()
-	for obj, visuals in pairs(EspCache) do
-		for _, inst in ipairs(visuals) do
-			pcall(function() inst:Destroy() end)
-		end
-		EspCache[obj] = nil
-	end
-end
 
 local function attachEsp(targetInstance, adorneePart, text, color)
 	if not targetInstance or not adorneePart or EspCache[targetInstance] then return end
@@ -329,7 +452,6 @@ local function updateEsp()
 				end
 			end
 		end
-		-- Scan hidden/special objects in ReplicatedStorage Assets/Models if present
 		local assets = ReplicatedStorage:FindFirstChild("Assets")
 		local models = assets and assets:FindFirstChild("Models")
 		if models then
@@ -435,15 +557,15 @@ FarmTab:CreateToggle({
 
 FarmTab:CreateSlider({
 	Name = "Distance",
-	Range = { 1, 25 },
+	Range = { 1, 30 },
 	Increment = 0.5,
-	CurrentValue = 5,
+	CurrentValue = 6,
 	Callback = function(v) Config.FarmDistance = v end
 })
 
 FarmTab:CreateSlider({
 	Name = "Height Offset",
-	Range = { -15, 15 },
+	Range = { -20, 20 },
 	Increment = 0.5,
 	CurrentValue = 0,
 	Callback = function(v) Config.FarmHeight = v end
@@ -459,7 +581,7 @@ FarmTab:CreateSlider({
 
 FarmTab:CreateSlider({
 	Name = "Orbit Radius",
-	Range = { 2, 25 },
+	Range = { 2, 30 },
 	Increment = 0.5,
 	CurrentValue = 6,
 	Callback = function(v) Config.OrbitRadius = v end
@@ -481,20 +603,6 @@ FarmTab:CreateToggle({
 })
 
 FarmTab:CreateToggle({
-	Name = "Kill Aura",
-	CurrentValue = false,
-	Callback = function(v) Config.KillAura = v end
-})
-
-FarmTab:CreateSlider({
-	Name = "Kill Aura Range",
-	Range = { 5, 50 },
-	Increment = 1,
-	CurrentValue = 18,
-	Callback = function(v) Config.KillAuraRange = v end
-})
-
-FarmTab:CreateToggle({
 	Name = "Pull Mobs",
 	CurrentValue = false,
 	Callback = function(v) Config.PullMobs = v end
@@ -510,7 +618,7 @@ FarmTab:CreateSlider({
 
 -- --- COMBAT TAB ---
 CombatTab:CreateToggle({
-	Name = "Fast Attack (Packet / Combo Cut)",
+	Name = "Fast Attack (Swing 1/2/3 Loop & Cut)",
 	CurrentValue = false,
 	Callback = function(v) Config.FastAttack = v end
 })
@@ -645,6 +753,12 @@ VisualTab:CreateToggle({
 })
 
 -- --- MOVEMENT TAB ---
+MoveTab:CreateToggle({
+	Name = "Inf Stamina",
+	CurrentValue = false,
+	Callback = function(v) Config.InfStamina = v end
+})
+
 MoveTab:CreateToggle({
 	Name = "Loop WalkSpeed",
 	CurrentValue = false,
@@ -802,7 +916,19 @@ RunService.Heartbeat:Connect(function(dt)
 		end
 	end
 
-	-- NoCooldown (clears client cooldown folder attributes if present)
+	-- Inf Stamina
+	if Config.InfStamina then
+		pcall(function()
+			local maxStam = LocalPlayer:GetAttribute("MaxStamina") or 100
+			LocalPlayer:SetAttribute("Stamina", maxStam)
+			if char then
+				char:SetAttribute("Stamina", maxStam)
+				char:SetAttribute("Exhausted", false)
+			end
+		end)
+	end
+
+	-- NoCooldown
 	if Config.NoCooldown and char then
 		pcall(function()
 			local cdFolder = ReplicatedStorage:FindFirstChild("GameData")
@@ -908,7 +1034,7 @@ RunService.Heartbeat:Connect(function(dt)
 		for _, mob in ipairs(mobsFolder:GetChildren()) do
 			if isMobAlive(mob) then
 				local mRoot = mob:FindFirstChild("HumanoidRootPart")
-				if mRoot and (mRoot.Position - hrp.Position).Magnitude <= Config.KillAuraRange then
+				if mRoot and (mRoot.Position - hrp.Position).Magnitude <= 35 then
 					mRoot.CFrame = CFrame.new(pullPos)
 				end
 			end
@@ -931,59 +1057,37 @@ RunService.Heartbeat:Connect(function(dt)
 	if activeTarget and hrp then
 		local aimPart = getTargetPart(activeTarget)
 		if aimPart then
-			State.OrbitAngle += Config.OrbitSpeed * dt
-			local desiredPos = aimPart.Position
-
-			if Config.FarmPosition == "Behind" then
-				desiredPos = aimPart.Position - aimPart.CFrame.LookVector * Config.FarmDistance + Vector3.new(0, Config.FarmHeight, 0)
-			elseif Config.FarmPosition == "Under" then
-				desiredPos = aimPart.Position - Vector3.new(0, math.max(Config.FarmDistance, 3) - Config.FarmHeight, 0)
-			elseif Config.FarmPosition == "Above" then
-				desiredPos = aimPart.Position + Vector3.new(0, math.max(Config.FarmDistance, 3) + Config.FarmHeight, 0)
-			elseif Config.FarmPosition == "Orbit" then
-				desiredPos = aimPart.Position + Vector3.new(
-					math.cos(State.OrbitAngle) * Config.OrbitRadius,
-					Config.FarmHeight,
-					math.sin(State.OrbitAngle) * Config.OrbitRadius
-				)
-			end
+			local targetCf = computeFarmCFrame(aimPart, dt)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			hrp.CFrame = targetCf
 
 			if Config.FaceTarget then
-				hrp.CFrame = CFrame.lookAt(desiredPos, aimPart.Position)
 				Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, aimPart.Position)
-			else
-				hrp.CFrame = CFrame.new(desiredPos)
 			end
 		end
 	end
 
-	-- Auto Kill Mobs (teleports/snaps to nearby alive mobs if enabled)
+	-- Auto Kill Mobs (menggunakan Distance & Height yang sama)
 	if Config.AutoKillMobs and hrp then
 		local nearest = findNearestMob(60)
 		if nearest then
 			local aimPart = getTargetPart(nearest)
 			if aimPart then
-				hrp.CFrame = CFrame.lookAt(aimPart.Position - aimPart.CFrame.LookVector * 3.5, aimPart.Position)
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.CFrame = computeFarmCFrame(aimPart, dt)
 			end
 		end
 	end
 
-	-- Kill Aura & Fast Attack / Combo Hold
-	local shouldAttack = false
-	if Config.KillAura and hrp then
-		local nearMob = findNearestMob(Config.KillAuraRange)
-		if nearMob then shouldAttack = true end
-	end
-	if activeTarget or Config.FastAttack or Config.ComboHold then
-		shouldAttack = true
-	end
-
+	-- Fast Attack & Combo Hold
+	local shouldAttack = activeTarget ~= nil or Config.FastAttack or Config.ComboHold
 	local effectiveTick = Config.FastAttack and Config.AttackTickRate or 0.25
+
 	if shouldAttack and (now - State.LastAttack >= effectiveTick) then
 		State.LastAttack = now
 		fireAttackPacket()
 
-		-- Damage multi client-side boost hook if enabled
 		if Config.DamageBypass and Config.DamageMulti > 1 and char then
 			char:SetAttribute("DamageMultiplier", Config.DamageMulti)
 		end
@@ -991,7 +1095,7 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 Rayfield:Notify({
-	Title = "Eldforge Hub Loaded",
-	Content = "Semua modul siap digunakan. Sesuaikan slider & toggle di setiap tab.",
+	Title = "Eldforge Hub Updated",
+	Content = "Kill Aura dihapus, Swing 1/2/3 loop & Distance/Height diperbaiki, Inf Stamina aktif.",
 	Duration = 4
 })
