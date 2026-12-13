@@ -1,0 +1,1634 @@
+-- RedroseHub (Fearless Contract) — Rayfield UI
+
+local CHANGELOG = {
+	{"2026-12-09", "Extras: automatic reconnect after connection loss or timeout, with saved settings and five delayed retries."},
+	{"2026-12-08", "Reloading after a teleport now always picks up the newest version."},
+	{"2026-12-07", "Aim assist fallback with small mouse moves when camera control is unavailable."},
+	{"2026-12-06", "Released."},
+}
+
+local function set3d(on)
+	local RunS3 = game:GetService("RunService")
+	pcall(RunS3.Set3dRenderingEnabled, RunS3, on)
+	local G = getgenv and getgenv() or _G
+	if on then
+		if G.RedroseBlack then
+			pcall(G.RedroseBlack.Destroy, G.RedroseBlack)
+			G.RedroseBlack = nil
+		end
+		return
+	end
+	if G.RedroseBlack and G.RedroseBlack.Parent then
+		return
+	end
+	pcall(function()
+		local ok, root = pcall(function() return gethui and gethui() end)
+		local sg = Instance.new("ScreenGui")
+		sg.Name = "RedroseBlack"
+		sg.IgnoreGuiInset = true
+		sg.ResetOnSpawn = false
+		sg.DisplayOrder = -1
+		local f = Instance.new("Frame")
+		f.Size = UDim2.fromScale(1, 1)
+		f.BackgroundColor3 = Color3.new(0, 0, 0)
+		f.BorderSizePixel = 0
+		f.Parent = sg
+		sg.Parent = ok and root or game:GetService("CoreGui")
+		G.RedroseBlack = sg
+	end)
+end
+
+if game.GameId ~= 10768266283 then
+	return
+end
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local G = getgenv and getgenv() or _G
+if G.RRH and G.RRH.Unload then
+	pcall(G.RRH.Unload)
+end
+
+local H = {
+	conns = {},
+	insts = {},
+	alive = true,
+	paused = false,
+	queued = false,
+}
+G.RRH = H
+
+print("[RedroseHub] Loaded")
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TS = game:GetService("TweenService")
+local Http = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
+local RunS = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+
+while not Players.LocalPlayer do
+	task.wait()
+end
+
+local LP = Players.LocalPlayer
+local okHui, HUI = pcall(function() return gethui and gethui() end)
+if not (okHui and HUI) then
+	HUI = game:GetService("CoreGui")
+end
+
+local function conn(sig, f)
+	local c = sig:Connect(function(...) pcall(f, ...) end)
+	H.conns[#H.conns + 1] = c
+	return c
+end
+
+local function inst(cls, p, parent)
+	local i = Instance.new(cls)
+	for k, v in pairs(p or {}) do
+		i[k] = v
+	end
+	if parent then
+		i.Parent = parent
+	end
+	return i
+end
+
+local function loop(dt, f)
+	task.spawn(function()
+		while H.alive do
+			if not H.paused then
+				pcall(f)
+			end
+			task.wait(type(dt) == "function" and dt() or dt)
+		end
+	end)
+end
+
+----------------------------------------------------------------- settings (auto-saved)
+local S = {
+	-- esp
+	ESP = false, ESPBox = true, ESPName = true, ESPAgent = true, ESPHealth = true, ESPDist = true, ESPWeapon = true, ESPCooldowns = true,
+	ESPTracers = false, ESPAllies = false, TeamColors = true, ESPMaxDist = 600,
+	Outlines = false, AbilityESP = false, ItemESP = false, SpikeESP = true, Footsteps = false,
+	Radar = false, RadarRange = 120, CloseAlert = false, CloseDist = 25,
+	-- screen
+	NoFlash = false, NoConcussion = false, NoScreenFx = false, NoNearsight = false, SeeSmokes = false,
+	Fullbright = false, CustomFOV = false, FOV = 120, Stretch = false, StretchY = 0.75, ScopeCrosshair = false,
+	-- aim
+	AimAssist = false, AimKey = "Shooting or aiming", AimFOV = 110, AimSpeed = 140, Smooth = 35, VisibleOnly = true, ShowFOV = true,
+	AimBone = "Mixed", HSLimiter = true, HSTarget = 40, NoCamRecoil = false, AutoStop = false,
+	-- gameplay
+	AutoBuy = false, BuyWeapon = "Phantom", BuyArmor = "Heavy", BuyAbilities = true, KeepCredits = 0, Presets = {},
+	AutoPickup = false, AutoReload = false, ReloadAt = 30, SpikeHelper = true, AutoHoldSpike = false,
+	AutoLock = false, LockAgent = "Vane", Bhop = false, AutoVote = false, VoteFor = "Most votes", BedwarsESP = false,
+	-- info
+	KillLog = true, DamageLog = true, ModAlert = true, ModHop = false, Spectators = true, RoundSounds = false,
+	-- extras
+	Panel = true, Notify = true, AntiAFK = true, ReloadTP = false, No3D = false, MobileButton = true,
+	X_AutoReconnect = true,
+}
+
+local CFG = "RedroseHub.json"
+pcall(function()
+	if isfile and isfile(CFG) then
+		local t = Http:JSONDecode(readfile(CFG))
+		for k, v in pairs(t) do
+			if S[k] ~= nil and type(v) == type(S[k]) then
+				S[k] = v
+			end
+		end
+	end
+end)
+H.S = S
+
+local function save()
+	pcall(function()
+		if writefile then
+			writefile(CFG, Http:JSONEncode(S))
+		end
+	end)
+end
+
+----------------------------------------------------------------- rayfield ui
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHub",
+	LoadingTitle = "RedroseHub",
+	LoadingSubtitle = "Fearless Contract",
+	ConfigurationSaving = {
+		Enabled = false,
+	},
+})
+
+local function notify(title, content, duration)
+	if not S.Notify then
+		return
+	end
+	pcall(function()
+		Rayfield:Notify({
+			Title = tostring(title or "RedroseHub"),
+			Content = tostring(content or ""),
+			Duration = duration or 4,
+		})
+	end)
+end
+
+local function HubBody()
+	local WARN = Color3.fromRGB(255, 110, 90)
+	local ENEMY = Color3.fromRGB(255, 75, 75)
+	local ALLY = Color3.fromRGB(80, 170, 255)
+	local VISC = Color3.fromRGB(90, 255, 140)
+	local ACCENT_HEX = "#E11D48"
+
+	local hop
+
+	local function side(fn, ...)
+		local res
+		task.spawn(function(...) res = table.pack(pcall(fn, ...)) end, ...)
+		local t0 = os.clock()
+		while not res do
+			if os.clock() - t0 > 15 then
+				return nil
+			end
+			task.wait()
+		end
+		if not res[1] then
+			return nil
+		end
+		return table.unpack(res, 2, res.n)
+	end
+
+	local Remotes = RS:WaitForChild("Remotes", 30)
+	local Shared = RS:WaitForChild("Shared", 30)
+	local PSc = LP:WaitForChild("PlayerScripts", 30)
+
+	local function ctl(n)
+		local c = PSc:FindFirstChild("Controllers", true)
+		local m = c and c:FindFirstChild(n) or PSc:FindFirstChild(n, true)
+		return m and m:IsA("ModuleScript") and side(require, m) or nil
+	end
+
+	local function shared(n)
+		local m = Shared:FindFirstChild(n, true)
+		return m and m:IsA("ModuleScript") and side(require, m) or nil
+	end
+
+	local Cam, Move, Interact, Near, PState, Match, Tdm =
+		ctl("Camera"), ctl("Movement"), ctl("Interact"), ctl("Nearsight"), ctl("PlayerState"), ctl("MatchStateClient"), ctl("TdmState")
+	local WCfg, ACfg, AbShop, ModCfg =
+		shared("WeaponConfig"), shared("ArmorConfig"), shared("AbilityShopConfig"), shared("ModConfig")
+	local VIM = game:GetService("VirtualInputManager")
+
+	local function R(n) return Remotes and Remotes:FindFirstChild(n) end
+	local function fireR(n, ...) local r = R(n) if r then r:FireServer(...) end end
+	local function now() return workspace:GetServerTimeNow() end
+	local function key(kc, down) pcall(VIM.SendKeyEvent, VIM, down, kc, false, game) end
+	local function tap(kc) key(kc, true) task.wait(0.05) key(kc, false) end
+	local function myChar() return LP.Character end
+	local function hrp(c) c = c or LP.Character return c and c:FindFirstChild("HumanoidRootPart") end
+	local function hum(c) c = c or LP.Character return c and c:FindFirstChildOfClass("Humanoid") end
+	local function alive(pl)
+		local c = pl.Character
+		local h = hum(c)
+		return c and h and h.Health > 0 and pl:GetAttribute("Alive") ~= false
+	end
+	local function isEnemy(pl) return pl ~= LP and (LP.Team == nil or pl.Team ~= LP.Team) end
+	local function ps() return PState and side(PState.get) or nil end
+	local function match() return Match and side(Match.get) or nil end
+	local function mode() return workspace:GetAttribute("GameMode") or "?" end
+	local function cam() return workspace.CurrentCamera end
+	local function shooting() return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end
+	local function wcfg(id) return WCfg and id and side(WCfg.get, id) or nil end
+	local function clock(s)
+		s = math.max(0, math.floor(s or 0))
+		return s >= 3600 and string.format("%d:%02d:%02d", s // 3600, s // 60 % 60, s % 60) or string.format("%d:%02d", s // 60, s % 60)
+	end
+
+	local ESPGui = inst("ScreenGui", {
+		Name = "RedroseHubESP",
+		IgnoreGuiInset = true,
+		ResetOnSpawn = false,
+		DisplayOrder = -2,
+	}, HUI)
+	H.insts[#H.insts + 1] = ESPGui
+
+	local run = {
+		hits = 0,
+		heads = 0,
+		kills = {},
+		dmg = {},
+		board = nil,
+		lastKill = 0,
+		plantedAt = nil,
+		specs = {},
+		status = "idle",
+		spikeTxt = nil,
+	}
+
+	----------------------------------------------------------------- visibility cache
+	local vis = {}
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.IgnoreWater = true
+
+	local function ignoreList(extra)
+		local t = {cam(), ESPGui}
+		if LP.Character then t[#t + 1] = LP.Character end
+		for _, n in ipairs({"Smokes", "Projectiles", "HeldGuns", "RelayBoltFx", "MeddleFx", "FastLaneFx", "AbilitySounds", "Sprays", "Pickups", "UltOrbs"}) do
+			local f = workspace:FindFirstChild(n)
+			if f then t[#t + 1] = f end
+		end
+		if extra then t[#t + 1] = extra end
+		return t
+	end
+
+	local function canSee(c, part, throughSmoke)
+		if not (c and part) then return false end
+		local o = cam().CFrame.Position
+		local l = ignoreList(c)
+		if not throughSmoke then
+			for i, v in ipairs(l) do
+				if v == workspace:FindFirstChild("Smokes") then
+					table.remove(l, i)
+					break
+				end
+			end
+		end
+		rp.FilterDescendantsInstances = l
+		return workspace:Raycast(o, part.Position - o, rp) == nil
+	end
+
+	loop(0.1, function()
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl ~= LP and alive(pl) then
+				local c = pl.Character
+				vis[pl] = canSee(c, c:FindFirstChild("Head")) or canSee(c, c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso") or hrp(c))
+			else
+				vis[pl] = nil
+			end
+		end
+	end)
+
+	----------------------------------------------------------------- player esp
+	local esp = {}
+	local function line(parent)
+		return inst("Frame", {BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Visible = false, BackgroundColor3 = ENEMY}, parent)
+	end
+
+	local function newEsp(pl)
+		local e = {}
+		e.box = inst("Frame", {BackgroundTransparency = 1, Visible = false}, ESPGui)
+		e.stroke = inst("UIStroke", {Thickness = 1.4, Color = ENEMY}, e.box)
+		e.hpBg = inst("Frame", {BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.4, BorderSizePixel = 0, Size = UDim2.new(0, 4, 1, 0), Position = UDim2.new(0, -7, 0, 0)}, e.box)
+		e.hp = inst("Frame", {BackgroundColor3 = Color3.fromRGB(90, 255, 120), BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1)}, e.hpBg)
+		e.shBg = inst("Frame", {BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.4, BorderSizePixel = 0, Size = UDim2.new(0, 3, 1, 0), Position = UDim2.new(0, -12, 0, 0)}, e.box)
+		e.sh = inst("Frame", {BackgroundColor3 = Color3.fromRGB(110, 200, 255), BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1)}, e.shBg)
+		local function lbl(y, ay)
+			return inst("TextLabel", {
+				BackgroundTransparency = 1,
+				Size = UDim2.new(0, 220, 0, 14),
+				AnchorPoint = Vector2.new(0.5, ay),
+				Position = UDim2.new(0.5, 0, y, 0),
+				TextColor3 = Color3.new(1, 1, 1),
+				TextStrokeTransparency = 0.4,
+				FontFace = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.SemiBold),
+				TextSize = 12,
+				RichText = true,
+				AutomaticSize = Enum.AutomaticSize.Y,
+			}, e.box)
+		end
+		e.name = lbl(0, 1)
+		e.name.Position = UDim2.new(0.5, 0, 0, -2)
+		e.info = lbl(1, 0)
+		e.info.Position = UDim2.new(0.5, 0, 1, 2)
+		e.tracer = line(ESPGui)
+		e.hl = inst("Highlight", {FillTransparency = 0.75, OutlineTransparency = 0, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Enabled = false}, ESPGui)
+		esp[pl] = e
+		return e
+	end
+
+	local function dropEsp(pl)
+		local e = esp[pl]
+		if not e then return end
+		for _, v in pairs(e) do pcall(v.Destroy, v) end
+		esp[pl] = nil
+	end
+	conn(Players.PlayerRemoving, dropEsp)
+
+	local function boardRow(pl)
+		for _, r in ipairs(run.board or {}) do
+			if r.userId == pl.UserId then return r end
+		end
+	end
+
+	local function cooldowns(pl, c)
+		local t, n = {}, now()
+		for k, v in pairs(pl:GetAttributes()) do
+			local slot = k:match("^TdmCdAt_(%a+)$")
+			if slot and type(v) == "number" then
+				t[#t + 1] = v > n and string.format("%s %ds", slot, math.ceil(v - n)) or (slot .. " ✓")
+			end
+		end
+		for k, v in pairs(c:GetAttributes()) do
+			local nm = k:match("^(%a+)ReadyAt$")
+			if nm and type(v) == "number" and v > n and nm ~= "Sprint" then
+				t[#t + 1] = string.format("%s %ds", nm, math.ceil(v - n))
+			end
+		end
+		table.sort(t)
+		local r = boardRow(pl)
+		if r and r.ultimateMax then
+			t[#t + 1] = r.ultimateActive and "<b>ULT ON</b>" or string.format("ult %d/%d", r.ultimatePoints or 0, r.ultimateMax)
+		end
+		return table.concat(t, " · ")
+	end
+
+	local function placeLine(f, a, b, thk)
+		local d = b - a
+		f.Size = UDim2.fromOffset(d.Magnitude, thk)
+		f.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
+		f.Rotation = math.deg(math.atan2(d.Y, d.X))
+		f.Visible = true
+	end
+
+	conn(RunS.RenderStepped, function()
+		if not H.alive then return end
+		local cm = cam()
+		local vp = cm.ViewportSize
+		local me = hrp()
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl == LP then continue end
+			local e = esp[pl] or newEsp(pl)
+			local c = pl.Character
+			local root = hrp(c)
+			local h = hum(c)
+			local show = S.ESP and not H.paused and root and h and h.Health > 0 and (isEnemy(pl) or S.ESPAllies)
+			local dist = show and me and (root.Position - me.Position).Magnitude or 0
+			if show and dist > S.ESPMaxDist then show = false end
+			local col = (not S.TeamColors) and Color3.fromHex(ACCENT_HEX) or isEnemy(pl) and ENEMY or ALLY
+			local hlOn = S.Outlines and not H.paused and root and h and h.Health > 0 and (isEnemy(pl) or S.ESPAllies)
+			e.hl.Enabled = hlOn and true or false
+			if hlOn then
+				e.hl.Adornee = c
+				local v = vis[pl]
+				e.hl.OutlineColor = v and VISC or col
+				e.hl.FillColor = v and VISC or col
+			end
+			if not show then
+				e.box.Visible = false
+				e.tracer.Visible = false
+				continue
+			end
+			local top = cm:WorldToViewportPoint(root.Position + Vector3.new(0, 2.9, 0))
+			local bot = cm:WorldToViewportPoint(root.Position - Vector3.new(0, 3.1, 0))
+			if top.Z <= 0 or bot.Z <= 0 then
+				e.box.Visible = false
+				e.tracer.Visible = false
+				continue
+			end
+			local hgt = math.max(8, math.abs(bot.Y - top.Y))
+			local w = hgt * 0.55
+			e.box.Visible = true
+			e.box.Position = UDim2.fromOffset(top.X - w / 2, top.Y)
+			e.box.Size = UDim2.fromOffset(w, hgt)
+			e.stroke.Enabled = S.ESPBox
+			e.stroke.Color = (vis[pl] and S.Outlines) and VISC or col
+			e.hpBg.Visible = S.ESPHealth
+			e.shBg.Visible = S.ESPHealth
+			if S.ESPHealth then
+				local f = math.clamp(h.Health / math.max(1, h.MaxHealth), 0, 1)
+				e.hp.Size = UDim2.fromScale(1, f)
+				e.hp.BackgroundColor3 = Color3.fromRGB(255, 70, 70):Lerp(Color3.fromRGB(90, 255, 120), f)
+				e.sh.Size = UDim2.fromScale(1, math.clamp((c:GetAttribute("Shield") or 0) / math.max(1, c:GetAttribute("ShieldMax") or 50), 0, 1))
+			end
+			local nm = S.ESPName and pl.DisplayName or ""
+			if S.ESPAgent and pl:GetAttribute("Agent") then
+				nm = nm .. (nm ~= "" and " · " or "") .. "<font color=\"#" .. col:ToHex() .. "\">" .. pl:GetAttribute("Agent") .. "</font>"
+			end
+			e.name.Text = nm
+			e.name.Visible = nm ~= ""
+			local info = {}
+			if S.ESPDist then info[#info + 1] = math.floor(dist) .. "m" end
+			if S.ESPWeapon and c:GetAttribute("EquippedWeaponId") then info[#info + 1] = c:GetAttribute("EquippedWeaponId") end
+			if S.ESPHealth then
+				info[#info + 1] = math.floor(h.Health) .. (c:GetAttribute("Shield") and c:GetAttribute("Shield") > 0 and ("+" .. math.floor(c:GetAttribute("Shield"))) or "") .. " hp"
+			end
+			local txt = table.concat(info, " · ")
+			if S.ESPCooldowns then
+				local cd = cooldowns(pl, c)
+				if cd ~= "" then txt = txt .. "\n<font size=\"11\">" .. cd .. "</font>" end
+			end
+			e.info.Text = txt
+			e.info.Visible = txt ~= ""
+			if S.ESPTracers then
+				e.tracer.BackgroundColor3 = col
+				placeLine(e.tracer, Vector2.new(vp.X / 2, vp.Y), Vector2.new(bot.X, bot.Y), 1.2)
+			else
+				e.tracer.Visible = false
+			end
+		end
+	end)
+
+	----------------------------------------------------------------- world esp
+	local tags = {}
+	local function tag(obj, text, col)
+		local t = tags[obj]
+		if not t then
+			local adorn = obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)) or obj
+			if not (adorn and adorn:IsA("BasePart")) then return end
+			local b = inst("BillboardGui", {Adornee = adorn, AlwaysOnTop = true, Size = UDim2.fromOffset(200, 30), StudsOffset = Vector3.new(0, 1.5, 0), LightInfluence = 0}, ESPGui)
+			local l = inst("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, TextStrokeTransparency = 0.35, RichText = true, FontFace = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.Bold), TextSize = 12}, b)
+			t = {b = b, l = l, born = os.clock()}
+			tags[obj] = t
+		end
+		t.seen = true
+		t.l.Text = text
+		t.l.TextColor3 = col or Color3.new(1, 1, 1)
+		return t
+	end
+
+	local function timerText(obj, t)
+		local n = now()
+		for k, v in pairs(obj:GetAttributes()) do
+			if type(v) == "number" and v > n and v < n + 600 and (k:find("Until") or k:find("Ends") or k:find("Expire")) then
+				return math.ceil(v - n) .. "s left"
+			end
+		end
+		return math.floor(os.clock() - t.born) .. "s"
+	end
+
+	local ABIL = {Smokes = "Smoke", Projectiles = "", RelayBoltFx = "Relay Bolt", MeddleFx = "Meddle", FastLaneFx = "Fast Lane"}
+	local DEFUSE, PLANT, BOOM = 7, 4, 45
+	do
+		local OC = shared("ObjectiveConfig")
+		if OC then
+			DEFUSE, PLANT = OC.DEFUSE_TIME or 7, OC.PLANT_TIME or 4
+			local st = OC.BEEP_STAGES
+			BOOM = st and st[#st] and st[#st][1] or 45
+		end
+	end
+
+	local function spikeCore()
+		local o = workspace:FindFirstChild("Objective")
+		return o and o:FindFirstChild("Core")
+	end
+
+	local function spikeLeft()
+		if run.plantedAt then
+			return math.max(0, BOOM - (os.clock() - run.plantedAt))
+		end
+	end
+
+	loop(0.2, function()
+		for _, t in pairs(tags) do t.seen = false end
+		if S.AbilityESP then
+			for folder, label in pairs(ABIL) do
+				local f = workspace:FindFirstChild(folder)
+				for _, o in ipairs(f and f:GetChildren() or {}) do
+					if o.Name ~= "DeathMarker" then
+						local t = tags[o] or tag(o, "", WARN)
+						if t then t.l.Text = (label ~= "" and label or o.Name) .. " · " .. timerText(o, t) end
+					end
+				end
+			end
+			for _, o in ipairs(workspace:GetChildren()) do
+				if o.Name:find("LuminousStep") then
+					local t = tags[o] or tag(o, "", WARN)
+					if t then t.l.Text = "Luminous Step · " .. timerText(o, t) end
+				end
+			end
+		end
+		if S.ItemESP then
+			local orbs = workspace:FindFirstChild("UltOrbs")
+			for _, o in ipairs(orbs and orbs:GetChildren() or {}) do
+				tag(o, "Ult orb" .. (o:GetAttribute("State") and (" · " .. o:GetAttribute("State")) or ""), Color3.fromRGB(200, 120, 255))
+			end
+			local pk = workspace:FindFirstChild("Pickups")
+			for _, o in ipairs(pk and pk:GetChildren() or {}) do
+				tag(o, o.Name, Color3.fromRGB(255, 220, 120))
+			end
+		end
+		local core = spikeCore()
+		if core then
+			local st = core:GetAttribute("CoreState")
+			if st == "Planted" and not run.plantedAt then
+				run.plantedAt = os.clock()
+				if S.RoundSounds and H.ping then H.ping(1.2) end
+			elseif st ~= "Planted" then
+				run.plantedAt = nil
+			end
+			if S.SpikeESP or S.SpikeHelper then
+				local left = spikeLeft()
+				local txt = "SPIKE" .. (st and (" · " .. st) or "")
+				if left then
+					local need = core:GetAttribute("HalfReached") and DEFUSE / 2 or DEFUSE
+					txt = string.format("SPIKE · %.1fs%s · %s", left, core:GetAttribute("Defusing") and " · defusing" or "", left >= need and "<font color=\"#5aff8c\">defuse OK</font>" or "<font color=\"#ff6e5a\">no time</font>")
+				end
+				if S.SpikeESP then tag(core, txt, ENEMY) end
+				run.spikeTxt = txt
+			end
+		else
+			run.plantedAt = nil
+			run.spikeTxt = nil
+		end
+		if S.BedwarsESP and mode() == "Bedwars" then
+			local map = workspace:FindFirstChild("Map") or workspace
+			for _, o in ipairs(map:GetDescendants()) do
+				if o:IsA("Model") or o:IsA("BasePart") then
+					local n = o.Name:lower()
+					local k = n:find("bed") and "Bed" or n:find("chest") and "Chest" or n:find("generator") and "Generator" or nil
+					if k and not (o.Parent and tags[o.Parent]) then
+						tag(o, k == "Bed" and (o.Name .. " (bed)") or o.Name, k == "Bed" and ENEMY or Color3.fromRGB(255, 220, 120))
+					end
+				end
+			end
+		end
+		for o, t in pairs(tags) do
+			if not t.seen or not o.Parent then
+				pcall(t.b.Destroy, t.b)
+				tags[o] = nil
+			end
+		end
+	end)
+
+	----------------------------------------------------------------- footsteps, radar, close alert
+	local lastPos, lastStep, lastClose = {}, {}, {}
+	loop(0.1, function()
+		local me = hrp()
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl ~= LP and isEnemy(pl) and alive(pl) then
+				local c = pl.Character
+				local root = hrp(c)
+				local p = root.Position
+				local lp = lastPos[pl]
+				lastPos[pl] = p
+				local spd = lp and Vector3.new(p.X - lp.X, 0, p.Z - lp.Z).Magnitude / 0.1 or 0
+				if S.Footsteps and spd > 11 and not c:GetAttribute("Walking") and not c:GetAttribute("Crouching") and math.abs(p.Y - (lp and lp.Y or p.Y)) < 1.2 and os.clock() - (lastStep[pl] or 0) > 0.45 then
+					lastStep[pl] = os.clock()
+					local ring = inst("CylinderHandleAdornment", {
+						Adornee = workspace.Terrain,
+						CFrame = CFrame.new(p - Vector3.new(0, 2.9, 0)) * CFrame.Angles(math.rad(90), 0, 0),
+						Radius = 1,
+						InnerRadius = 0.8,
+						Height = 0.05,
+						AlwaysOnTop = true,
+						Color3 = ENEMY,
+						Transparency = 0.2,
+						ZIndex = 1,
+					}, ESPGui)
+					TS:Create(ring, TweenInfo.new(0.8), {Radius = 6, InnerRadius = 5.6, Transparency = 1}):Play()
+					task.delay(0.85, function() pcall(ring.Destroy, ring) end)
+				end
+				if S.CloseAlert and me and (p - me.Position).Magnitude <= S.CloseDist and os.clock() - (lastClose[pl] or 0) > 6 then
+					lastClose[pl] = os.clock()
+					notify("Close enemy", string.format("%s · %dm%s", pl.DisplayName, math.floor((p - me.Position).Magnitude), vis[pl] and "" or " (behind cover)"), 4)
+				end
+			else
+				lastPos[pl] = nil
+			end
+		end
+	end)
+
+	local radar = inst("Frame", {Size = UDim2.fromOffset(170, 170), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 70), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45, Visible = false}, ESPGui)
+	inst("UICorner", {CornerRadius = UDim.new(1, 0)}, radar)
+	inst("UIStroke", {Color = Color3.fromRGB(74, 69, 63), Transparency = 0.2}, radar)
+	inst("Frame", {Size = UDim2.fromOffset(6, 6), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0}, radar)
+
+	local dots = {}
+	conn(RunS.RenderStepped, function()
+		radar.Visible = S.Radar and not H.paused
+		if not radar.Visible then return end
+		local me = hrp()
+		if not me then return end
+		local lv = cam().CFrame.LookVector
+		local yaw = math.atan2(lv.X, lv.Z)
+		for _, pl in ipairs(Players:GetPlayers()) do
+			local d = dots[pl]
+			if pl ~= LP and alive(pl) and (isEnemy(pl) or S.ESPAllies) then
+				if not d then
+					d = inst("Frame", {Size = UDim2.fromOffset(7, 7), AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0}, radar)
+					inst("UICorner", {CornerRadius = UDim.new(1, 0)}, d)
+					dots[pl] = d
+				end
+				local off = hrp(pl.Character).Position - me.Position
+				local x, z = off.X, off.Z
+				local cs, sn = math.cos(-yaw), math.sin(-yaw)
+				local rx, rz = x * cs + z * sn, -x * sn + z * cs
+				local r = math.min(1, math.sqrt(rx * rx + rz * rz) / S.RadarRange)
+				local a = math.atan2(rx, rz)
+				d.Position = UDim2.fromScale(0.5 - math.sin(a) * r * 0.47, 0.5 - math.cos(a) * r * 0.47)
+				d.BackgroundColor3 = isEnemy(pl) and (vis[pl] and VISC or ENEMY) or ALLY
+				d.Visible = true
+			elseif d then
+				d.Visible = false
+			end
+		end
+		for pl, d in pairs(dots) do
+			if not pl.Parent then
+				d:Destroy()
+				dots[pl] = nil
+			end
+		end
+	end)
+
+	----------------------------------------------------------------- screen fx, smokes, fullbright, fov, stretch
+	local PG = LP:WaitForChild("PlayerGui")
+	local FX = {Flash = {"FlashScreen"}, Concussion = {"ConcussionScreen"}, Screen = {"NihongScreen", "RuinaEmpressVignette", "RuinaDismissVignette", "RuinaHealGlow"}}
+	local LFX = {Concussion = {"ConcussionGrade"}, Screen = {"RuinaEmpressGrade", "RuinaHealGrade"}, Near = {"NearsightMuffle"}}
+	local function fxOn(k)
+		return (k == "Flash" and S.NoFlash) or (k == "Concussion" and S.NoConcussion) or (k == "Screen" and S.NoScreenFx) or (k == "Near" and S.NoNearsight)
+	end
+
+	conn(RunS.RenderStepped, function()
+		if H.paused then return end
+		local c = myChar()
+		if c then
+			if S.NoFlash and (c:GetAttribute("BlindedUntil") or 0) > 0 then c:SetAttribute("BlindedUntil", 0) end
+			if S.NoConcussion and (c:GetAttribute("ConcussedUntil") or 0) > 0 then c:SetAttribute("ConcussedUntil", 0) end
+		end
+		for k, list in pairs(FX) do
+			if fxOn(k) then
+				for _, n in ipairs(list) do
+					local g = PG:FindFirstChild(n)
+					if g and g:IsA("ScreenGui") and g.Enabled then g.Enabled = false end
+				end
+			end
+		end
+		for k, list in pairs(LFX) do
+			if fxOn(k) then
+				for _, n in ipairs(list) do
+					local e = Lighting:FindFirstChild(n)
+					if e and e.Enabled ~= nil then pcall(function() e.Enabled = false end) end
+				end
+			end
+		end
+	end)
+
+	local nearOrig
+	local function setNear(on)
+		if not Near then return end
+		if on and not nearOrig then
+			nearOrig = Near.setSource
+			Near.setSource = function() end
+			pcall(Near.clear)
+		elseif not on and nearOrig then
+			Near.setSource = nearOrig
+			nearOrig = nil
+		end
+	end
+
+	local smokeSaved = {}
+	loop(0.25, function()
+		setNear(S.NoNearsight)
+		local f = workspace:FindFirstChild("Smokes")
+		for _, d in ipairs(f and f:GetDescendants() or {}) do
+			if S.SeeSmokes then
+				if d:IsA("BasePart") and d.LocalTransparencyModifier < 0.9 then
+					d.LocalTransparencyModifier = 0.9
+					smokeSaved[d] = true
+				elseif (d:IsA("ParticleEmitter") or d:IsA("Smoke") or d:IsA("Beam")) and d.Enabled then
+					d.Enabled = false
+					smokeSaved[d] = true
+				end
+			end
+		end
+		if not S.SeeSmokes and next(smokeSaved) then
+			for d in pairs(smokeSaved) do
+				pcall(function()
+					if d:IsA("BasePart") then d.LocalTransparencyModifier = 0 else d.Enabled = true end
+				end)
+			end
+			table.clear(smokeSaved)
+		end
+	end)
+
+	local litSaved
+	loop(0.5, function()
+		if S.Fullbright and not H.paused then
+			if not litSaved then
+				litSaved = {
+					Brightness = Lighting.Brightness,
+					ClockTime = Lighting.ClockTime,
+					FogEnd = Lighting.FogEnd,
+					FogStart = Lighting.FogStart,
+					GlobalShadows = Lighting.GlobalShadows,
+					Ambient = Lighting.Ambient,
+					OutdoorAmbient = Lighting.OutdoorAmbient,
+				}
+			end
+			Lighting.Brightness = 2
+			Lighting.ClockTime = 14
+			Lighting.FogEnd = 1e5
+			Lighting.FogStart = 1e5
+			Lighting.GlobalShadows = false
+			Lighting.Ambient = Color3.fromRGB(170, 170, 170)
+			Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
+			local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+			if atm and atm.Density > 0 then
+				atm:SetAttribute("RBDensity", atm:GetAttribute("RBDensity") or atm.Density)
+				atm.Density = 0
+			end
+		elseif litSaved then
+			for k, v in pairs(litSaved) do pcall(function() Lighting[k] = v end) end
+			litSaved = nil
+			local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+			if atm and atm:GetAttribute("RBDensity") then
+				atm.Density = atm:GetAttribute("RBDensity")
+				atm:SetAttribute("RBDensity", nil)
+			end
+		end
+	end)
+
+	local fovBusy = 0
+	loop(0.15, function()
+		if not (S.CustomFOV and Cam and os.clock() > fovBusy) or UIS:GetFocusedTextBox() then return end
+		local cur = side(Cam.horizontalFov) or LP:GetAttribute("HorizontalFov")
+		local want = math.clamp(S.FOV, 90, 120)
+		if not cur then return end
+		local nxt = math.clamp(cur + (cur < want and 5 or -5), 90, 120)
+		if math.abs(nxt - want) < math.abs(cur - want) then
+			fovBusy = os.clock() + 0.1
+			tap(cur < want and Enum.KeyCode.RightBracket or Enum.KeyCode.LeftBracket)
+		end
+	end)
+
+	local stretchFrom
+	RunS:BindToRenderStep("RRStretchUndo", Enum.RenderPriority.First.Value, function()
+		if stretchFrom then
+			cam().CFrame = stretchFrom
+			stretchFrom = nil
+		end
+	end)
+	RunS:BindToRenderStep("RRStretch", Enum.RenderPriority.Last.Value + 5, function()
+		if S.Stretch and not H.paused then
+			local c = cam()
+			stretchFrom = c.CFrame
+			c.CFrame = c.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, S.StretchY, 0, 0, 0, 1)
+		end
+	end)
+
+	local cross = inst("Frame", {Size = UDim2.fromOffset(4, 4), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = Color3.fromRGB(0, 245, 228), BorderSizePixel = 0, Visible = false}, ESPGui)
+	inst("UICorner", {CornerRadius = UDim.new(1, 0)}, cross)
+	inst("UIStroke", {Color = Color3.new(0, 0, 0), Thickness = 1}, cross)
+
+	local fovCircle = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 1, Visible = false}, ESPGui)
+	inst("UICorner", {CornerRadius = UDim.new(1, 0)}, fovCircle)
+	local fovStroke = inst("UIStroke", {Color = Color3.new(1, 1, 1), Transparency = 0.55, Thickness = 1}, fovCircle)
+
+	----------------------------------------------------------------- aim assist & weapon helpers
+	local function hsRate() return run.hits > 0 and run.heads / run.hits * 100 or 0 end
+	local aim = {target = nil, bone = "Chest", boneAt = 0, jit = Vector3.zero, jitTo = Vector3.zero, jitAt = 0, since = 0}
+
+	local function pickBone()
+		local b = S.AimBone
+		if b ~= "Mixed" then return b end
+		local headOdds = 0.42
+		if S.HSLimiter and run.hits >= 8 then
+			local r = hsRate()
+			headOdds = r > S.HSTarget + 4 and 0.05 or r < S.HSTarget - 8 and 0.6 or 0.35
+		end
+		local x = math.random()
+		return x < headOdds and "Head" or x < headOdds + (1 - headOdds) * 0.7 and "Chest" or "Body"
+	end
+
+	local function bonePos(c, b)
+		if b == "Head" then
+			local p = c:FindFirstChild("Head")
+			if p then return p.Position + Vector3.new(0, 0.15, 0) end
+		end
+		local t = c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso")
+		local r = hrp(c)
+		if b == "Chest" then
+			return t and t.Position + Vector3.new(0, 0.35, 0) or (r and r.Position + Vector3.new(0, 1.1, 0))
+		end
+		return r and r.Position + Vector3.new(0, 0.2, 0)
+	end
+
+	local function aimKeyDown()
+		local k = S.AimKey
+		if k == "Always" then return true end
+		local a = Cam and side(Cam.isAiming) or false
+		if k == "Aiming" then return a end
+		if k == "Shooting" then return shooting() end
+		return a or shooting()
+	end
+
+	local function findTarget()
+		local cm = cam()
+		local vp = cm.ViewportSize
+		local mid = Vector2.new(vp.X / 2, vp.Y / 2)
+		local best, bd = nil, S.AimFOV
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if isEnemy(pl) and alive(pl) and (not S.VisibleOnly or vis[pl]) then
+				local c = pl.Character
+				if (c:GetAttribute("SpawnImmuneUntil") or 0) < now() then
+					local p = bonePos(c, "Chest")
+					local sp, on = cm:WorldToViewportPoint(p)
+					if on and sp.Z > 0 then
+						local d = (Vector2.new(sp.X, sp.Y) - mid).Magnitude
+						if d < bd then best, bd = pl, d end
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	local function angles(v) return math.deg(math.asin(math.clamp(v.Y, -1, 1))), math.deg(math.atan2(-v.X, -v.Z)) end
+	local function wrap(a) return (a + 180) % 360 - 180 end
+
+	local AIMOUT = {step = 0, carry = Vector2.zero}
+	function AIMOUT.yaw() return select(2, angles(cam().CFrame.LookVector)) end
+	function AIMOUT.out(dp, dy)
+		if AIMOUT.mode == "look" then
+			side(Cam.addLook, dp, dy)
+			return
+		end
+		if AIMOUT.mode == "mouse" and mousemoverel then
+			local mv = AIMOUT.carry + Vector2.new(-dy / AIMOUT.k, -dp / AIMOUT.k)
+			local mx = mv.X >= 0 and math.floor(mv.X) or math.ceil(mv.X)
+			local my = mv.Y >= 0 and math.floor(mv.Y) or math.ceil(mv.Y)
+			AIMOUT.carry = mv - Vector2.new(mx, my)
+			if mx ~= 0 or my ~= 0 then pcall(mousemoverel, mx, my) end
+		end
+	end
+
+	function AIMOUT.probe()
+		if AIMOUT.mode then return false end
+		local y = AIMOUT.yaw()
+		if AIMOUT.step == 0 then
+			AIMOUT.step = 2
+			if Cam and Cam.addLook then
+				AIMOUT.y0, AIMOUT.t, AIMOUT.step = y, os.clock(), 1
+				side(Cam.addLook, 0, 2)
+				return true
+			end
+		end
+		if AIMOUT.step == 1 then
+			if os.clock() - AIMOUT.t < 0.12 then return true end
+			if math.abs(wrap(y - AIMOUT.y0)) > 1 then
+				side(Cam.addLook, 0, -2)
+				AIMOUT.mode = "look"
+				return false
+			end
+			AIMOUT.step = 2
+		end
+		if AIMOUT.step == 2 then
+			if not mousemoverel then
+				AIMOUT.mode = "none"
+				return false
+			end
+			AIMOUT.y0, AIMOUT.t, AIMOUT.step = y, os.clock(), 3
+			pcall(mousemoverel, 12, 0)
+			return true
+		end
+		if os.clock() - AIMOUT.t < 0.15 then return true end
+		local turned = math.abs(wrap(y - AIMOUT.y0))
+		pcall(mousemoverel, -12, 0)
+		if turned > 0.05 and turned < 30 then
+			AIMOUT.k, AIMOUT.mode = turned / 12, "mouse"
+		else
+			AIMOUT.step = 2
+		end
+		return false
+	end
+
+	conn(RunS.RenderStepped, function(dt)
+		local vp = cam().ViewportSize
+		fovCircle.Visible = S.AimAssist and S.ShowFOV and not H.paused
+		fovCircle.Size = UDim2.fromOffset(S.AimFOV * 2, S.AimFOV * 2)
+		fovStroke.Color = aim.target and VISC or Color3.new(1, 1, 1)
+		cross.Visible = S.ScopeCrosshair and Cam and side(Cam.isScoped) or false
+		if not (S.AimAssist and (Cam or mousemoverel) and not H.paused and aimKeyDown() and alive(LP)) or os.clock() - run.lastKill < 0.35 or UIS:GetFocusedTextBox() then
+			aim.target = nil
+			return
+		end
+		if AIMOUT.probe() or AIMOUT.mode == "none" then return end
+		local tg = aim.target
+		if not (tg and alive(tg) and (not S.VisibleOnly or vis[tg])) then
+			tg = findTarget()
+			if tg ~= aim.target then
+				aim.target = tg
+				aim.since = os.clock() + 0.08 + math.random() * 0.1
+				aim.boneAt = 0
+			end
+		end
+		if not tg or os.clock() < aim.since then return end
+		if os.clock() > aim.boneAt then
+			aim.bone = pickBone()
+			aim.boneAt = os.clock() + 0.6 + math.random() * 0.8
+		end
+		if os.clock() > aim.jitAt then
+			aim.jitTo = Vector3.new(math.random() - 0.5, (math.random() - 0.5) * 0.8, math.random() - 0.5) * 0.7
+			aim.jitAt = os.clock() + 0.12 + math.random() * 0.15
+		end
+		aim.jit = aim.jit:Lerp(aim.jitTo, math.min(1, dt * 8))
+		local p = bonePos(tg.Character, aim.bone)
+		if not p then return end
+		local cf = cam().CFrame
+		local sp = cam():WorldToViewportPoint(p)
+		if (Vector2.new(sp.X, sp.Y) - Vector2.new(vp.X / 2, vp.Y / 2)).Magnitude > S.AimFOV * 1.25 then
+			aim.target = nil
+			return
+		end
+		local wp, wy = angles((p + aim.jit - cf.Position).Unit)
+		local cp, cy = angles(cf.LookVector)
+		local dp, dy = wp - cp, wrap(wy - cy)
+		local k = math.min(1, dt * (22 - S.Smooth * 0.19))
+		local sp2, sy = dp * k, dy * k
+		local mag = math.sqrt(sp2 * sp2 + sy * sy)
+		local cap = S.AimSpeed * dt * (0.85 + math.random() * 0.3)
+		if mag > cap then sp2, sy = sp2 / mag * cap, sy / mag * cap end
+		AIMOUT.out(sp2, sy)
+	end)
+
+	local recoilOrig
+	loop(0.3, function()
+		if not Cam then return end
+		if S.NoCamRecoil and not recoilOrig then
+			recoilOrig = Cam.addRecoil
+			Cam.addRecoil = function() end
+		elseif not S.NoCamRecoil and recoilOrig then
+			Cam.addRecoil = recoilOrig
+			recoilOrig = nil
+		end
+	end)
+
+	local stopped = false
+	conn(RunS.Heartbeat, function()
+		if not Move then return end
+		local c = myChar()
+		local want = S.AutoStop and not H.paused and shooting() and c and c:GetAttribute("EquippedWeaponId") and c:GetAttribute("EquippedWeaponId") ~= "Knife" and not UIS:GetFocusedTextBox() and alive(LP)
+		if want and not stopped then
+			stopped = true
+			side(Move.setLocked, true)
+		elseif not want and stopped then
+			stopped = false
+			side(Move.setLocked, false)
+		end
+	end)
+
+	----------------------------------------------------------------- hit & kill logs
+	local function hitList(t, s)
+		table.insert(t, 1, s)
+		while #t > 7 do table.remove(t) end
+	end
+
+	local killLbl, dmgLbl, specLbl, presetLbl, statusLbl
+	local function enemyName(v)
+		if typeof(v) == "Instance" then return v.Name end
+		return tostring(v or "?")
+	end
+
+	if R("HitConfirm") then
+		conn(R("HitConfirm").OnClientEvent, function(t)
+			if type(t) ~= "table" or t.proc == true then return end
+			run.hits += 1
+			if t.zone == "Head" then run.heads += 1 end
+			if t.killed then run.lastKill = os.clock() end
+			if S.DamageLog then
+				hitList(run.dmg, string.format("<font color=\"#5aff8c\">hit</font> %s%s%s", tostring(t.zone or "?"), t.damage and (" · " .. math.floor(t.damage)) or "", t.killed and " · <b>kill</b>" or ""))
+				if dmgLbl then dmgLbl:Set(table.concat(run.dmg, "\n")) end
+			end
+		end)
+	end
+
+	if R("DamageIndicator") then
+		conn(R("DamageIndicator").OnClientEvent, function(t)
+			if type(t) ~= "table" or not S.DamageLog then return end
+			hitList(run.dmg, string.format("<font color=\"#ff6e5a\">took</font> %s%s%s", t.damage and (math.floor(t.damage) .. " ") or "", tostring(t.zone or ""), t.attacker and (" from " .. enemyName(t.attacker)) or ""))
+			if dmgLbl then dmgLbl:Set(table.concat(run.dmg, "\n")) end
+		end)
+	end
+
+	if R("KillFeed") then
+		conn(R("KillFeed").OnClientEvent, function(t)
+			if type(t) ~= "table" then return end
+			local killer = enemyName(t.killer or t.attacker or t.killerName)
+			if killer == LP.Name or killer == LP.DisplayName then run.lastKill = os.clock() end
+			if S.KillLog then
+				hitList(run.kills, string.format("%s <font color=\"%s\">[%s%s%s]</font> %s", killer, ACCENT_HEX, tostring(t.weaponId or "?"), t.headshot and " · HS" or "", t.wallbang and " · wall" or "", enemyName(t.victim)))
+				if killLbl then killLbl:Set(table.concat(run.kills, "\n")) end
+			end
+		end)
+	end
+
+	if R("ScoreboardChanged") then
+		conn(R("ScoreboardChanged").OnClientEvent, function(t)
+			if type(t) == "table" and t.rows then run.board = t.rows end
+		end)
+	end
+
+	----------------------------------------------------------------- gameplay actions
+	local SHIELD_RANK = {None = 0, Light = 1, Heavy = 2}
+	local function preset(agent)
+		local p = type(S.Presets[agent or ""]) == "table" and S.Presets[agent] or nil
+		return (p and p.w) or S.BuyWeapon, (p and p.a) or S.BuyArmor
+	end
+
+	local boughtRound
+	local function buy(item)
+		fireR("Buy", {item = item})
+		task.wait(0.25)
+	end
+
+	local function autoBuy()
+		local m = match()
+		if not (m and m.phase == "Buy") then return end
+		local keyId = tostring(m.round) .. ":" .. tostring(m.attackingSquad)
+		if boughtRound == keyId then return end
+		local st = ps()
+		if not st then return end
+		local agent = LP:GetAttribute("Agent")
+		local wid, arm = preset(agent)
+		local credits = st.credits or 0
+		local w = wcfg(wid)
+		if w and wid ~= "None" then
+			local have = (w.slot == 2 and st.sidearm or st.primary)
+			if not (have and have.id == wid) and credits - (w.cost or 0) >= S.KeepCredits then
+				buy(wid)
+				credits -= w.cost or 0
+			end
+		end
+		local a = ACfg and ACfg[arm]
+		if a and SHIELD_RANK[(st.shield and st.shield.tier) or "None"] < (SHIELD_RANK[arm] or 0) and credits - a.cost >= S.KeepCredits then
+			buy(arm .. "Shield")
+			credits -= a.cost
+		end
+		if S.BuyAbilities and AbShop then
+			for name, ab in pairs(side(AbShop.forAgent, agent) or {}) do
+				local ck = AbShop.chargeKey and side(AbShop.chargeKey, agent, name) or name
+				local have = st.charges and st.charges[ck] or 0
+				while not ab.free and have < (ab.max or 1) and credits - (ab.cost or 0) >= S.KeepCredits do
+					buy(name)
+					credits -= ab.cost or 0
+					have += 1
+				end
+			end
+		end
+		boughtRound = keyId
+		notify("Auto buy", string.format("%s + %s shield%s", wid, arm, S.BuyAbilities and " + abilities" or ""), 4)
+	end
+
+	loop(0.5, function()
+		if S.AutoBuy then autoBuy() end
+	end)
+
+	local holding = false
+	loop(0.1, function()
+		if holding or not Interact or not (S.AutoPickup or S.AutoHoldSpike) or UIS:IsKeyDown(Enum.KeyCode.F) or UIS:GetFocusedTextBox() then return end
+		local cur = side(Interact.current)
+		local tg = cur and cur.target
+		if not (tg and tg.instance and not tg.unusable) then return end
+		local o = tg.instance
+		local function under(n) local f = workspace:FindFirstChild(n) return f and o:IsDescendantOf(f) end
+		local isSpike = under("Objective")
+		local ok = (S.AutoPickup and (under("UltOrbs") or under("Pickups") or o.Name:find("Gun") or o.Name:find("Weapon") or (tostring(tg.text or ""):lower():find("pick")))) or (S.AutoHoldSpike and isSpike)
+		if not ok then return end
+		holding = true
+		run.status = "holding F · " .. tostring(tg.text or o.Name)
+		key(Enum.KeyCode.F, true)
+		local t0, dur = os.clock(), (tonumber(tg.hold) or 0.1) + 0.3
+		while os.clock() - t0 < dur and H.alive do
+			local c2 = side(Interact.current)
+			if not (c2 and c2.target and c2.target.instance == o) then break end
+			task.wait(0.05)
+		end
+		key(Enum.KeyCode.F, false)
+		holding = false
+	end)
+
+	loop(0.2, function()
+		if not S.AutoReload or shooting() then return end
+		local st = ps()
+		if not st or (st.reloadingUntil or 0) > now() then return end
+		local w = st.equippedSlot == 2 and st.sidearm or st.equippedSlot == 1 and st.primary or nil
+		local cfg = w and wcfg(w.id)
+		if not (cfg and cfg.magazine and cfg.magazine > 0 and (w.reserve or 0) > 0 and w.magazine < cfg.magazine) then return end
+		if w.magazine / cfg.magazine * 100 > S.ReloadAt then return end
+		local me = hrp()
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if isEnemy(pl) and vis[pl] and me and (hrp(pl.Character).Position - me.Position).Magnitude < 60 then return end
+		end
+		tap(Enum.KeyCode.R)
+		task.wait(0.6)
+	end)
+
+	local lockAt = 0
+	loop(0.5, function()
+		if not S.AutoLock or LP:GetAttribute("AgentLocked") ~= false or os.clock() - lockAt < 2 then return end
+		lockAt = os.clock()
+		fireR("AgentSelect", {action = "Hover", agent = S.LockAgent})
+		task.wait(0.1)
+		fireR("AgentSelect", {action = "Lock", agent = S.LockAgent})
+	end)
+
+	conn(RunS.RenderStepped, function()
+		if not S.Bhop or H.paused or UIS:GetFocusedTextBox() or not UIS:IsKeyDown(Enum.KeyCode.Space) then return end
+		local h = hum(myChar())
+		if h and h.FloorMaterial ~= Enum.Material.Air and h:GetState() ~= Enum.HumanoidStateType.Jumping then
+			h.Jump = true
+		end
+	end)
+
+	local votedFor
+	if R("RotationState") then
+		conn(R("RotationState").OnClientEvent, function(t)
+			if not (S.AutoVote and type(t) == "table" and type(t.vote) == "table") then return end
+			local v = t.vote
+			if v.mine or votedFor == v.endsAt then return end
+			local best, bc = nil, -1
+			for _, o in ipairs(v.options or {}) do
+				local id = type(o) == "table" and (o.id or o.mapId) or o
+				local n = (v.counts and v.counts[id]) or 0
+				if S.VoteFor == "Random" then n = math.random() end
+				if n > bc then best, bc = id, n end
+			end
+			if best then
+				votedFor = v.endsAt
+				task.wait(1 + math.random() * 2)
+				fireR("RotationVote", {mapId = best})
+				notify("Map vote", "Voted " .. tostring(best), 4)
+			end
+		end)
+	end
+
+	----------------------------------------------------------------- mod alert & spectators
+	local modSet = {}
+	for _, k in ipairs({"MOD_USER_IDS", "OWNER_USER_IDS"}) do
+		for _, id in ipairs(ModCfg and ModCfg[k] or {}) do modSet[id] = true end
+	end
+	local GROUP = ModCfg and ModCfg.GROUP_ID or 16041165
+	local warned = {}
+
+	local function staffCheck(pl)
+		if pl == LP or warned[pl] then return end
+		local why = modSet[pl.UserId] and "on the game's mod list" or pl:GetAttribute("ModObserver") and "watching as a mod"
+		if not why then
+			local ok, role = pcall(pl.GetRoleInGroup, pl, GROUP)
+			if ok and type(role) == "string" and (role:lower():find("mod") or role:lower():find("admin") or role:lower():find("dev") or role:lower():find("owner") or role:lower():find("staff")) then
+				why = "group role " .. role
+			end
+		end
+		if not why then return end
+		warned[pl] = true
+		if S.ModAlert then
+			notify("Staff in server", pl.DisplayName .. " · " .. why, 5)
+			if S.RoundSounds and H.ping then H.ping(0.8) end
+		end
+		if S.ModHop and hop then
+			task.delay(1.5, function() hop("small") end)
+		end
+	end
+	H.staffCheck = staffCheck
+
+	conn(Players.PlayerAdded, function(pl) task.wait(2) staffCheck(pl) end)
+	task.spawn(function()
+		for _, pl in ipairs(Players:GetPlayers()) do staffCheck(pl) end
+	end)
+
+	loop(1, function()
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl:GetAttribute("ModObserver") and not warned[pl] then staffCheck(pl) end
+		end
+		local t = {}
+		for _, pl in ipairs(Players:GetPlayers()) do
+			if pl ~= LP and (pl:GetAttribute("ModObserver") or (pl:GetAttribute("Alive") == false and pl.Team ~= nil)) then
+				t[#t + 1] = pl.DisplayName .. (pl:GetAttribute("ModObserver") and " (mod)" or isEnemy(pl) and " (enemy, dead)" or " (team, dead)")
+			end
+		end
+		run.specs = t
+		if specLbl then
+			specLbl:Set(#t > 0 and table.concat(t, "\n") or "Nobody can be watching you right now.")
+		end
+	end)
+
+	do
+		local snd = inst("Sound", {SoundId = "rbxasset://sounds/electronicpingshort.wav", Volume = 0.8}, ESPGui)
+		H.ping = function(pitch) snd.PlaybackSpeed = pitch or 1 snd:Play() end
+		local lastPhase
+		loop(0.25, function()
+			local m = match()
+			local ph = m and m.phase
+			if ph ~= lastPhase then
+				if S.RoundSounds and lastPhase ~= nil and ph then
+					H.ping(ph == "Live" and 1.3 or 0.9)
+				end
+				lastPhase = ph
+			end
+		end)
+	end
+
+	----------------------------------------------------------------- extras backend (without external links)
+	conn(LP.Idled, function()
+		if not S.AntiAFK then return end
+		local VU = game:GetService("VirtualUser")
+		VU:CaptureController()
+		VU:ClickButton2(Vector2.new())
+	end)
+
+	conn(UIS.InputBegan, function(i, gp)
+		if gp then return end
+		if i.KeyCode == Enum.KeyCode.F6 then
+			H.paused = not H.paused
+			notify("RedroseHub", H.paused and "Paused · F6 to resume" or "Resumed", 3)
+		end
+	end)
+
+	do
+		local r3d
+		loop(1, function()
+			if S.No3D ~= r3d then
+				r3d = S.No3D
+				set3d(not r3d)
+			end
+		end)
+	end
+
+	hop = function(modeType)
+		local TPS = game:GetService("TeleportService")
+		if modeType == "rejoin" then
+			notify("Server", "Rejoining…", 3)
+			pcall(TPS.TeleportToPlaceInstance, TPS, game.PlaceId, game.JobId, LP)
+			return
+		end
+		local max = Players.MaxPlayers
+		local lo = max <= 6 and 1 or 2
+		local hi = math.min(5, math.max(lo, math.floor(max / 2)))
+		local picks, cursor, reached = {}, nil, false
+		for _ = 1, 3 do
+			local ok, body = pcall(game.HttpGet, game, "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=" .. (modeType == "small" and "Asc" or "Desc") .. "&excludeFullGames=true&limit=100" .. (cursor and ("&cursor=" .. cursor) or ""))
+			local ok2, t = pcall(Http.JSONDecode, Http, ok and body or "")
+			if not (ok2 and type(t) == "table") then break end
+			reached = true
+			for _, sv in ipairs(t.data or {}) do
+				local free = (sv.maxPlayers or 0) - (sv.playing or 0)
+				if sv.id ~= game.JobId and free > 0 and (modeType ~= "full" or (free >= lo and free <= hi)) then
+					picks[#picks + 1] = sv
+				end
+			end
+			cursor = t.nextPageCursor
+			if #picks > 0 or not cursor then break end
+		end
+		if not reached then
+			notify("Server", "Couldn't look up servers on this executor.", 4)
+			if modeType ~= "full" then pcall(TPS.Teleport, TPS, game.PlaceId, LP) end
+			return
+		end
+		if #picks == 0 then
+			notify("Server", modeType == "full" and "No server with very limited spots right now." or "No other server found right now.", 4)
+			return
+		end
+		if modeType == "small" then
+			table.sort(picks, function(x, y) return (x.playing or 0) < (y.playing or 0) end)
+		end
+		local pick = modeType == "small" and picks[1] or picks[math.random(#picks)]
+		notify("Server", "Teleporting…", 3)
+		if not pcall(TPS.TeleportToPlaceInstance, TPS, game.PlaceId, pick.id, LP) then
+			notify("Server", "Couldn't join that server, try again.", 4)
+		end
+	end
+
+	----------------------------------------------------------------- live panel
+	local panel = inst("Frame", {
+		Size = UDim2.fromOffset(0, 0),
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Position = UDim2.new(0, 16, 0.5, -60),
+		BackgroundColor3 = Color3.fromRGB(20, 19, 17),
+		BackgroundTransparency = 0.2,
+		BorderSizePixel = 0,
+		Active = true,
+	}, ESPGui)
+	inst("UICorner", {CornerRadius = UDim.new(0, 12)}, panel)
+	inst("UIStroke", {Color = Color3.fromRGB(74, 69, 63), Transparency = 0.3}, panel)
+	inst("UIPadding", {PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)}, panel)
+
+	local pl = inst("TextLabel", {
+		Size = UDim2.fromOffset(250, 0),
+		AutomaticSize = Enum.AutomaticSize.XY,
+		BackgroundTransparency = 1,
+		TextColor3 = Color3.fromRGB(242, 238, 230),
+		RichText = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		FontFace = Font.new("rbxasset://fonts/families/Montserrat.json"),
+		TextSize = 13,
+		LineHeight = 1.15,
+	}, panel)
+
+	do
+		local drag, start, from
+		conn(panel.InputBegan, function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				drag, start, from = true, i.Position, panel.Position
+			end
+		end)
+		conn(UIS.InputChanged, function(i)
+			if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+				local d = i.Position - start
+				panel.Position = UDim2.new(from.X.Scale, from.X.Offset + d.X, from.Y.Scale, from.Y.Offset + d.Y)
+			end
+		end)
+		conn(UIS.InputEnded, function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				drag = false
+			end
+		end)
+	end
+
+	----------------------------------------------------------------- rayfield tabs & controls
+	local VisTab = Window:CreateTab("Visuals", 4483362458)
+	VisTab:CreateSection("Player ESP")
+	VisTab:CreateToggle({Name = "ESP", CurrentValue = S.ESP, Callback = function(v) S.ESP = v save() end})
+	VisTab:CreateToggle({Name = "Box", CurrentValue = S.ESPBox, Callback = function(v) S.ESPBox = v save() end})
+	VisTab:CreateToggle({Name = "Name", CurrentValue = S.ESPName, Callback = function(v) S.ESPName = v save() end})
+	VisTab:CreateToggle({Name = "Agent", CurrentValue = S.ESPAgent, Callback = function(v) S.ESPAgent = v save() end})
+	VisTab:CreateToggle({Name = "Health + Shield Bars", CurrentValue = S.ESPHealth, Callback = function(v) S.ESPHealth = v save() end})
+	VisTab:CreateToggle({Name = "Distance", CurrentValue = S.ESPDist, Callback = function(v) S.ESPDist = v save() end})
+	VisTab:CreateToggle({Name = "Weapon", CurrentValue = S.ESPWeapon, Callback = function(v) S.ESPWeapon = v save() end})
+	VisTab:CreateToggle({Name = "Ability Cooldowns + Ult Points", CurrentValue = S.ESPCooldowns, Callback = function(v) S.ESPCooldowns = v save() end})
+	VisTab:CreateToggle({Name = "Tracers", CurrentValue = S.ESPTracers, Callback = function(v) S.ESPTracers = v save() end})
+	VisTab:CreateToggle({Name = "Show Allies Too", CurrentValue = S.ESPAllies, Callback = function(v) S.ESPAllies = v save() end})
+	VisTab:CreateToggle({Name = "Team Colours", CurrentValue = S.TeamColors, Callback = function(v) S.TeamColors = v save() end})
+	VisTab:CreateSlider({Name = "Max Distance", Range = {50, 1500}, Increment = 50, CurrentValue = S.ESPMaxDist, Callback = function(v) S.ESPMaxDist = v save() end})
+	VisTab:CreateToggle({Name = "Outlines Through Walls", CurrentValue = S.Outlines, Callback = function(v) S.Outlines = v save() end})
+
+	VisTab:CreateSection("World ESP")
+	VisTab:CreateToggle({Name = "Ability ESP + Timers", CurrentValue = S.AbilityESP, Callback = function(v) S.AbilityESP = v save() end})
+	VisTab:CreateToggle({Name = "Ult Orbs + Pickups", CurrentValue = S.ItemESP, Callback = function(v) S.ItemESP = v save() end})
+	VisTab:CreateToggle({Name = "Spike ESP + Timer", CurrentValue = S.SpikeESP, Callback = function(v) S.SpikeESP = v save() end})
+	VisTab:CreateToggle({Name = "Enemy Footstep Rings", CurrentValue = S.Footsteps, Callback = function(v) S.Footsteps = v save() end})
+	VisTab:CreateToggle({Name = "Bedwars: Beds, Chests, Generators", CurrentValue = S.BedwarsESP, Callback = function(v) S.BedwarsESP = v save() end})
+
+	VisTab:CreateSection("Radar & Alerts")
+	VisTab:CreateToggle({Name = "Radar", CurrentValue = S.Radar, Callback = function(v) S.Radar = v save() end})
+	VisTab:CreateSlider({Name = "Radar Range", Range = {40, 400}, Increment = 10, CurrentValue = S.RadarRange, Callback = function(v) S.RadarRange = v save() end})
+	VisTab:CreateToggle({Name = "Close Enemy Alert", CurrentValue = S.CloseAlert, Callback = function(v) S.CloseAlert = v save() end})
+	VisTab:CreateSlider({Name = "Alert Distance", Range = {8, 60}, Increment = 1, CurrentValue = S.CloseDist, Callback = function(v) S.CloseDist = v save() end})
+
+	VisTab:CreateSection("Screen")
+	VisTab:CreateToggle({Name = "No Flash", CurrentValue = S.NoFlash, Callback = function(v) S.NoFlash = v save() end})
+	VisTab:CreateToggle({Name = "No Concussion", CurrentValue = S.NoConcussion, Callback = function(v) S.NoConcussion = v save() end})
+	VisTab:CreateToggle({Name = "No Nihong / Ruina Screen FX", CurrentValue = S.NoScreenFx, Callback = function(v) S.NoScreenFx = v save() end})
+	VisTab:CreateToggle({Name = "No Nearsight", CurrentValue = S.NoNearsight, Callback = function(v) S.NoNearsight = v save() end})
+	VisTab:CreateToggle({Name = "See Through Smokes", CurrentValue = S.SeeSmokes, Callback = function(v) S.SeeSmokes = v save() end})
+	VisTab:CreateToggle({Name = "Fullbright", CurrentValue = S.Fullbright, Callback = function(v) S.Fullbright = v save() end})
+	VisTab:CreateToggle({Name = "Custom FOV", CurrentValue = S.CustomFOV, Callback = function(v) S.CustomFOV = v save() end})
+	VisTab:CreateSlider({Name = "FOV", Range = {90, 120}, Increment = 1, CurrentValue = S.FOV, Callback = function(v) S.FOV = v save() end})
+	VisTab:CreateToggle({Name = "Stretched Resolution", CurrentValue = S.Stretch, Callback = function(v) S.Stretch = v save() end})
+	VisTab:CreateSlider({Name = "Stretch Height", Range = {0.5, 1}, Increment = 0.05, CurrentValue = S.StretchY, Callback = function(v) S.StretchY = v save() end})
+	VisTab:CreateToggle({Name = "Crosshair While Scoped", CurrentValue = S.ScopeCrosshair, Callback = function(v) S.ScopeCrosshair = v save() end})
+
+	local AimTab = Window:CreateTab("Aim", 4483362458)
+	AimTab:CreateSection("Aim Assist")
+	AimTab:CreateToggle({Name = "Aim Assist", CurrentValue = S.AimAssist, Callback = function(v) S.AimAssist = v save() end})
+	AimTab:CreateDropdown({Name = "Active While", Options = {"Shooting or aiming", "Aiming", "Shooting", "Always"}, CurrentOption = {S.AimKey}, Callback = function(opt) S.AimKey = opt[1] or S.AimKey save() end})
+	AimTab:CreateSlider({Name = "Circle Size (px)", Range = {30, 300}, Increment = 5, CurrentValue = S.AimFOV, Callback = function(v) S.AimFOV = v save() end})
+	AimTab:CreateSlider({Name = "Max Turn Speed (°/s)", Range = {30, 300}, Increment = 5, CurrentValue = S.AimSpeed, Callback = function(v) S.AimSpeed = v save() end})
+	AimTab:CreateSlider({Name = "Smoothness", Range = {0, 100}, Increment = 5, CurrentValue = S.Smooth, Callback = function(v) S.Smooth = v save() end})
+	AimTab:CreateToggle({Name = "Visible Enemies Only", CurrentValue = S.VisibleOnly, Callback = function(v) S.VisibleOnly = v save() end})
+	AimTab:CreateToggle({Name = "Show Circle", CurrentValue = S.ShowFOV, Callback = function(v) S.ShowFOV = v save() end})
+	AimTab:CreateDropdown({Name = "Aim At", Options = {"Mixed", "Head", "Chest", "Body"}, CurrentOption = {S.AimBone}, Callback = function(opt) S.AimBone = opt[1] or S.AimBone save() end})
+
+	AimTab:CreateSection("Headshot Limiter")
+	AimTab:CreateToggle({Name = "Headshot Limiter", CurrentValue = S.HSLimiter, Callback = function(v) S.HSLimiter = v save() end})
+	AimTab:CreateSlider({Name = "Target Headshot %", Range = {15, 55}, Increment = 1, CurrentValue = S.HSTarget, Callback = function(v) S.HSTarget = v save() end})
+	local hsLbl = AimTab:CreateLabel("Headshot rate: no hits yet")
+
+	AimTab:CreateSection("Weapon")
+	AimTab:CreateToggle({Name = "No Camera Recoil", CurrentValue = S.NoCamRecoil, Callback = function(v) S.NoCamRecoil = v save() end})
+	AimTab:CreateToggle({Name = "Auto Stop When Firing", CurrentValue = S.AutoStop, Callback = function(v) S.AutoStop = v save() end})
+
+	local GameTab = Window:CreateTab("Gameplay", 4483362458)
+	GameTab:CreateSection("Auto Buy")
+	GameTab:CreateToggle({Name = "Auto Buy at Round Start", CurrentValue = S.AutoBuy, Callback = function(v) S.AutoBuy = v save() end})
+	local wlist = {"None"}
+	for _, id in ipairs(WCfg and side(WCfg.ids) or {}) do wlist[#wlist + 1] = id end
+	local function savePreset()
+		local ag = LP:GetAttribute("Agent") or "?"
+		S.Presets[ag] = {w = S.BuyWeapon, a = S.BuyArmor}
+		save()
+		if presetLbl then
+			presetLbl:Set("Preset for " .. ag .. ": " .. S.BuyWeapon .. " + " .. S.BuyArmor)
+		end
+	end
+	GameTab:CreateDropdown({Name = "Weapon", Options = wlist, CurrentOption = {S.BuyWeapon}, Callback = function(opt) S.BuyWeapon = opt[1] or S.BuyWeapon savePreset() end})
+	GameTab:CreateDropdown({Name = "Shield", Options = {"Heavy", "Light", "None"}, CurrentOption = {S.BuyArmor}, Callback = function(opt) S.BuyArmor = opt[1] or S.BuyArmor savePreset() end})
+	GameTab:CreateToggle({Name = "Buy Abilities", CurrentValue = S.BuyAbilities, Callback = function(v) S.BuyAbilities = v save() end})
+	GameTab:CreateSlider({Name = "Keep Credits", Range = {0, 4000}, Increment = 100, CurrentValue = S.KeepCredits, Callback = function(v) S.KeepCredits = v save() end})
+	presetLbl = GameTab:CreateLabel("Pick a weapon and shield to save a preset for your current agent.")
+
+	GameTab:CreateSection("Auto Actions")
+	GameTab:CreateToggle({Name = "Auto Pick Up Ult Orbs + Guns", CurrentValue = S.AutoPickup, Callback = function(v) S.AutoPickup = v save() end})
+	GameTab:CreateToggle({Name = "Auto Reload", CurrentValue = S.AutoReload, Callback = function(v) S.AutoReload = v save() end})
+	GameTab:CreateSlider({Name = "Reload At (% of magazine)", Range = {10, 80}, Increment = 5, CurrentValue = S.ReloadAt, Callback = function(v) S.ReloadAt = v save() end})
+	GameTab:CreateToggle({Name = "Spike Helper", CurrentValue = S.SpikeHelper, Callback = function(v) S.SpikeHelper = v save() end})
+	GameTab:CreateToggle({Name = "Keep Holding Plant / Defuse", CurrentValue = S.AutoHoldSpike, Callback = function(v) S.AutoHoldSpike = v save() end})
+	GameTab:CreateToggle({Name = "Bunny Hop (Hold Space)", CurrentValue = S.Bhop, Callback = function(v) S.Bhop = v save() end})
+
+	GameTab:CreateSection("Lobby")
+	local agents = {"Vane", "Mudie", "Ruina", "Naima", "Nihong", "Heimeng", "Yelu", "Weisi", "Xiasi", "Guinaifen"}
+	GameTab:CreateToggle({Name = "Auto Lock Agent", CurrentValue = S.AutoLock, Callback = function(v) S.AutoLock = v save() end})
+	GameTab:CreateDropdown({Name = "Agent", Options = agents, CurrentOption = {S.LockAgent}, Callback = function(opt) S.LockAgent = opt[1] or S.LockAgent save() end})
+	GameTab:CreateToggle({Name = "Auto Map Vote", CurrentValue = S.AutoVote, Callback = function(v) S.AutoVote = v save() end})
+	GameTab:CreateDropdown({Name = "Vote For", Options = {"Most votes", "Random"}, CurrentOption = {S.VoteFor}, Callback = function(opt) S.VoteFor = opt[1] or S.VoteFor save() end})
+
+	local InfoTab = Window:CreateTab("Info", 4483362458)
+	InfoTab:CreateSection("Alerts")
+	InfoTab:CreateToggle({Name = "Mod Alert", CurrentValue = S.ModAlert, Callback = function(v) S.ModAlert = v save() end})
+	InfoTab:CreateToggle({Name = "Server Hop When Staff Joins", CurrentValue = S.ModHop, Callback = function(v) S.ModHop = v save() end})
+	InfoTab:CreateToggle({Name = "Round Sounds", CurrentValue = S.RoundSounds, Callback = function(v) S.RoundSounds = v save() end})
+	InfoTab:CreateSection("Possible Spectators")
+	specLbl = InfoTab:CreateLabel("…")
+	InfoTab:CreateSection("Kill Feed")
+	InfoTab:CreateToggle({Name = "Kill Log", CurrentValue = S.KillLog, Callback = function(v) S.KillLog = v save() end})
+	killLbl = InfoTab:CreateLabel("No kills yet.")
+	InfoTab:CreateSection("Damage")
+	InfoTab:CreateToggle({Name = "Damage Log", CurrentValue = S.DamageLog, Callback = function(v) S.DamageLog = v save() end})
+	dmgLbl = InfoTab:CreateLabel("No hits yet.")
+	InfoTab:CreateSection("Live Status")
+	statusLbl = InfoTab:CreateLabel("…")
+
+	local ExtTab = Window:CreateTab("Extras", 4483362458)
+	ExtTab:CreateSection("General")
+	ExtTab:CreateToggle({Name = "Live Panel", CurrentValue = S.Panel, Callback = function(v) S.Panel = v save() end})
+	ExtTab:CreateToggle({Name = "Anti-AFK", CurrentValue = S.AntiAFK, Callback = function(v) S.AntiAFK = v save() end})
+	ExtTab:CreateToggle({Name = "Notifications", CurrentValue = S.Notify, Callback = function(v) S.Notify = v save() end})
+
+	ExtTab:CreateSection("Performance")
+	ExtTab:CreateToggle({Name = "Turn Off 3D Rendering", CurrentValue = S.No3D, Callback = function(v) S.No3D = v save() end})
+
+	ExtTab:CreateSection("Server")
+	ExtTab:CreateButton({Name = "Rejoin", Callback = function() hop("rejoin") end})
+	ExtTab:CreateButton({Name = "Server Hop", Callback = function() hop("any") end})
+	ExtTab:CreateButton({Name = "Join Small Server", Callback = function() hop("small") end})
+	ExtTab:CreateButton({Name = "Join Full Server", Callback = function() hop("full") end})
+	ExtTab:CreateInput({
+		Name = "Join by Server ID",
+		PlaceholderText = "Job ID",
+		RemoveTextAfterFocusLost = false,
+		Callback = function(t)
+			if #t > 10 then
+				pcall(game:GetService("TeleportService").TeleportToPlaceInstance, game:GetService("TeleportService"), game.PlaceId, t, LP)
+			end
+		end,
+	})
+	ExtTab:CreateButton({
+		Name = "Copy Server ID",
+		Callback = function()
+			if setclipboard then
+				setclipboard(game.JobId)
+				notify("Server", "Copied Job ID", 3)
+			end
+		end,
+	})
+	ExtTab:CreateButton({
+		Name = "Unload RedroseHub",
+		Callback = function() H.Unload() end,
+	})
+
+	ExtTab:CreateSection("Changelog")
+	local logLines = {}
+	for _, e in ipairs(CHANGELOG) do
+		logLines[#logLines + 1] = e[1] .. " - " .. e[2]
+	end
+	ExtTab:CreateLabel(table.concat(logLines, "\n"))
+
+	loop(1, function()
+		if hsLbl then
+			hsLbl:Set(run.hits > 0 and string.format("Headshot rate: %d%% (%d / %d hits)", math.floor(hsRate() + 0.5), run.heads, run.hits) or "Headshot rate: no hits yet")
+		end
+	end)
+
+	local t0 = os.clock()
+	task.spawn(function()
+		while H.alive do
+			pcall(function()
+				local hex = ACCENT_HEX
+				local lines = {}
+				local md = mode()
+				local m = match()
+				local st = ps()
+				if md == "TDM" or md == "GunGame" then
+					local td = Tdm and side(Tdm.get)
+					local sc = td and td.scores or {}
+					lines[#lines + 1] = string.format("%s · Defenders %s – %s Attackers%s", md, tostring(sc.Defenders or 0), tostring(sc.Attackers or 0), td and td.scoreToWin and (" · to " .. td.scoreToWin) or "")
+					if td and td.matchEndsAt then lines[#lines + 1] = "Match ends in " .. clock(td.matchEndsAt - now()) end
+					if md == "GunGame" and td and td.myTier then lines[#lines + 1] = string.format("Tier %s · next %s", tostring(td.myTier), tostring(td.nextWeaponId or "?")) end
+				elseif m then
+					local sc = m.scores or {}
+					lines[#lines + 1] = string.format("%s · round %s · %s %s – %s %s", md, tostring(m.round or "?"), "Alpha", tostring(sc.Alpha or 0), tostring(sc.Bravo or 0), "Bravo")
+					lines[#lines + 1] = string.format("%s%s%s", tostring(m.phase or "?"), (m.phaseEndsAt or 0) > 0 and (" · " .. clock(m.phaseEndsAt - now())) or "", m.isOvertime and " · overtime" or "")
+				end
+				local mine = boardRow(LP)
+				lines[#lines + 1] = string.format("Credits %s · K/D %s/%s · HS %d%%", tostring(st and st.credits or (mine and mine.credits) or 0), tostring(mine and mine.kills or 0), tostring(mine and mine.deaths or 0), math.floor(hsRate() + 0.5))
+				if run.board and LP.Team then
+					local sum, n = 0, 0
+					for _, r in ipairs(run.board) do
+						if r.side and r.side ~= LP.Team.Name then
+							sum += r.credits or 0
+							n += 1
+						end
+					end
+					if n > 0 then lines[#lines + 1] = string.format("Enemy economy: %s total · %s avg", sum, math.floor(sum / n)) end
+				end
+				if run.spikeTxt then lines[#lines + 1] = run.spikeTxt end
+				if #run.specs > 0 then lines[#lines + 1] = "Possible spectators: " .. #run.specs end
+				if S.AimAssist then lines[#lines + 1] = "<font color=\"" .. hex .. "\">Aim:</font> " .. (aim.target and (aim.target.DisplayName .. " · " .. aim.bone) or "no target") end
+				if holding then lines[#lines + 1] = "<font color=\"" .. hex .. "\">Doing:</font> " .. run.status end
+				lines[#lines + 1] = "Session " .. clock(os.clock() - t0)
+				panel.Visible = S.Panel
+				pl.Text = string.format("<b><font color=\"%s\">RedroseHub</font></b>%s\n", hex, H.paused and " · <b>paused</b>" or "") .. table.concat(lines, "\n")
+				if statusLbl then
+					statusLbl:Set(table.concat(lines, "\n"))
+				end
+			end)
+			task.wait(0.5)
+		end
+	end)
+
+	function H.Unload()
+		H.alive = false
+		if H.queued and clear_teleport_queue then pcall(clear_teleport_queue) end
+		set3d(true)
+		pcall(RunS.UnbindFromRenderStep, RunS, "RRStretch")
+		pcall(RunS.UnbindFromRenderStep, RunS, "RRStretchUndo")
+		if stretchFrom then cam().CFrame = stretchFrom end
+		if recoilOrig and Cam then Cam.addRecoil = recoilOrig end
+		if nearOrig and Near then Near.setSource = nearOrig end
+		if stopped and Move then side(Move.setLocked, false) end
+		if holding then key(Enum.KeyCode.F, false) end
+		if litSaved then for k, v in pairs(litSaved) do pcall(function() Lighting[k] = v end) end end
+		for d in pairs(smokeSaved) do
+			pcall(function()
+				if d:IsA("BasePart") then d.LocalTransparencyModifier = 0 else d.Enabled = true end
+			end)
+		end
+		for _, c in ipairs(H.conns) do pcall(c.Disconnect, c) end
+		for _, i in ipairs(H.insts) do pcall(i.Destroy, i) end
+		pcall(ESPGui.Destroy, ESPGui)
+		pcall(function() Rayfield:Destroy() end)
+		if G.RRH == H then G.RRH = nil end
+	end
+
+	H.debug = {
+		run = run,
+		aim = aim,
+		vis = vis,
+		Cam = Cam,
+		Move = Move,
+		Interact = Interact,
+		PState = PState,
+		Match = Match,
+		Tdm = Tdm,
+		side = side,
+	}
+
+	notify("RedroseHub", "Loaded · F6 = pause", 4)
+end
+
+HubBody()
