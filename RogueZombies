@@ -1,0 +1,746 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	if Workspace.CurrentCamera then
+		Camera = Workspace.CurrentCamera
+	end
+end)
+
+-- Safe Rayfield Loader
+local function LoadRayfield()
+	local urls = {
+		"https://sirius.menu/rayfield",
+		"https://raw.githubusercontent.com/shlexware/Rayfield/main/source"
+	}
+	for _, url in ipairs(urls) do
+		local ok, res = pcall(function()
+			return loadstring(game:HttpGet(url))()
+		end)
+		if ok and type(res) == "table" and res.CreateWindow then
+			return res
+		end
+	end
+	return nil
+end
+
+local Rayfield = LoadRayfield()
+if not Rayfield then
+	warn("[RedroseHub] Gagal memuat Rayfield UI.")
+	return
+end
+
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHub",
+	LoadingTitle = "RedroseHub",
+	LoadingSubtitle = "Combat, Melee Touch, Movement & Visuals",
+	ConfigurationSaving = { Enabled = false },
+	KeySystem = false
+})
+
+local Config = {
+	-- Hit Aura (Gun / General Hit)
+	HitAura = false,
+	HitAuraRadius = 200,
+	HitAuraRate = 0.12,
+	HitAuraPart = "Head",
+	RequireWeaponForHitAura = false,
+	StopHitWhenMagEmpty = true,
+
+	-- Swing Aura (FOV circle statis + delay slider + RZ_Settings.touch melee/punch)
+	SwingAura = false,
+	SwingAuraFOV = 130,
+	ShowSwingFOV = true,
+	SwingAuraRate = 0.20,
+	SwingAuraMaxDist = 35,
+	SwingAuraPart = "Head",
+	SwingAuraRequireHold = false,
+	MeleeNeverUsesGunAmmo = true,
+	UseTouchMeleePulse = true,
+
+	-- Shared Target Check
+	DeadCheck = true,
+
+	-- PowerUps
+	PowerMagnet = false,
+	MagnetRadius = 35,
+
+	-- Movement & Visuals
+	LoopWalkSpeed = false,
+	WalkSpeed = 24,
+	LoopJumpPower = false,
+	JumpPower = 65,
+	LoopHipHeight = false,
+	HipHeight = 2,
+	Noclip = false,
+	AntiAFK = false,
+	NoFog = false,
+	Fullbright = false,
+	AntiLag = false
+}
+
+local RZFolder = ReplicatedStorage:FindFirstChild("RZ")
+local RemotesFolder = RZFolder and RZFolder:FindFirstChild("Remotes")
+local HitRemote = RemotesFolder and RemotesFolder:FindFirstChild("Hit")
+local MeleeRemote = RemotesFolder and RemotesFolder:FindFirstChild("RZ_Melee")
+
+local RZSettings = nil
+pcall(function()
+	local mod = ReplicatedStorage:FindFirstChild("RZ_Settings")
+	if mod and mod:IsA("ModuleScript") then
+		RZSettings = require(mod)
+	end
+end)
+
+local PART_PRIORITY = { "Head", "Torso", "HumanoidRootPart", "Root", "UpperTorso", "LowerTorso", "LeftArm", "RightArm" }
+
+-- Swing FOV Circle (ScreenGui)
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("RedroseHub_FOV_Overlay")
+if oldGui then oldGui:Destroy() end
+local oldRzGui = playerGui:FindFirstChild("RZ_FOV_Overlay")
+if oldRzGui then oldRzGui:Destroy() end
+
+local fovGui = Instance.new("ScreenGui")
+fovGui.Name = "RedroseHub_FOV_Overlay"
+fovGui.ResetOnSpawn = false
+fovGui.IgnoreGuiInset = true
+fovGui.DisplayOrder = 100
+fovGui.Parent = playerGui
+
+local swingFovFrame = Instance.new("Frame")
+swingFovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+swingFovFrame.BackgroundTransparency = 1
+swingFovFrame.Visible = false
+swingFovFrame.Parent = fovGui
+
+local swingCorner = Instance.new("UICorner")
+swingCorner.CornerRadius = UDim.new(1, 0)
+swingCorner.Parent = swingFovFrame
+
+local swingStroke = Instance.new("UIStroke")
+swingStroke.Color = Color3.fromRGB(80, 220, 255)
+swingStroke.Thickness = 1.5
+swingStroke.Transparency = 0.2
+swingStroke.Parent = swingFovFrame
+
+-- ================= WEAPON, SLOT & LIVE MAG / AMMO INSPECTOR =================
+local function IsMeleeName(nameStr)
+	if not nameStr then return false end
+	local ln = string.lower(tostring(nameStr))
+	return string.find(ln, "knife") ~= nil
+		or string.find(ln, "melee") ~= nil
+		or string.find(ln, "punch") ~= nil
+		or string.find(ln, "fist") ~= nil
+		or string.find(ln, "blade") ~= nil
+		or string.find(ln, "sword") ~= nil
+		or string.find(ln, "bat") ~= nil
+		or string.find(ln, "axe") ~= nil
+		or string.find(ln, "machete") ~= nil
+end
+
+local function GetEquippedTool()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	return char:FindFirstChildOfClass("Tool")
+end
+
+local function GetEquippedSlotName()
+	local eq = LocalPlayer:GetAttribute("RZ_Equipped")
+	if type(eq) == "string" and eq ~= "" then
+		return eq
+	end
+	for i = 1, 3 do
+		local s = LocalPlayer:GetAttribute("RZ_Slot" .. i)
+		if type(s) == "string" and s ~= "" and eq == i then
+			return s
+		end
+	end
+	return nil
+end
+
+local function IsHoldingMelee()
+	local tool = GetEquippedTool()
+	if tool and IsMeleeName(tool.Name) then
+		return true
+	end
+	local slotName = GetEquippedSlotName()
+	if slotName and IsMeleeName(slotName) then
+		return true
+	end
+	local char = LocalPlayer.Character
+	if char then
+		for _, desc in ipairs(char:GetDescendants()) do
+			if desc:IsA("BasePart") and IsMeleeName(desc.Name) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function IsHoldingWeapon()
+	local char = LocalPlayer.Character
+	if not char then return false end
+	if char:FindFirstChildOfClass("Tool") ~= nil or char:FindFirstChild("Gun3P") ~= nil then
+		return true
+	end
+	return GetEquippedSlotName() ~= nil
+end
+
+local function GetActiveMeleeName()
+	local tool = GetEquippedTool()
+	if tool and IsMeleeName(tool.Name) then
+		return tool.Name
+	end
+	local slotName = GetEquippedSlotName()
+	if slotName and IsMeleeName(slotName) then
+		return slotName
+	end
+	return "CombatKnife"
+end
+
+local function ReadAmmoBlockFromHud()
+	local rzHud = playerGui:FindFirstChild("RZHud")
+	local ammoBlock = rzHud and rzHud:FindFirstChild("AmmoBlock")
+	if not ammoBlock then return nil, nil end
+
+	local nums = {}
+	for _, child in ipairs(ammoBlock:GetChildren()) do
+		if child:IsA("TextLabel") and child.Visible then
+			local cleaned = string.gsub(child.Text, "%s+", "")
+			local a, b = string.match(cleaned, "^(%d+)/(%d+)$")
+			if a and b then
+				return tonumber(a), tonumber(b)
+			end
+			local singleNum = string.match(cleaned, "^(%d+)$")
+			if singleNum then
+				table.insert(nums, tonumber(singleNum))
+			end
+		end
+	end
+
+	if #nums >= 2 then
+		return nums[1], nums[2]
+	elseif #nums == 1 then
+		return nums[1], nil
+	end
+	return nil, nil
+end
+
+local function GetLiveWeaponAmmoInfo()
+	local tool = GetEquippedTool()
+	local slotName = GetEquippedSlotName()
+	local weaponName = (tool and tool.Name) or slotName or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Gun3P") and "Gun3P") or "None"
+	local isMelee = IsHoldingMelee()
+
+	if isMelee then
+		return {
+			weaponName = weaponName,
+			kind = "MELEE",
+			mag = nil,
+			reserve = nil,
+			hasAmmoData = false,
+			summary = string.format("Weapon: %s [MELEE / PUNCH - No Ammo]", weaponName)
+		}
+	end
+
+	local magVal, reserveVal = ReadAmmoBlockFromHud()
+	local foundMag = magVal ~= nil
+	local foundReserve = reserveVal ~= nil
+
+	local function scanContainer(obj)
+		if not obj then return end
+		for attrName, attrVal in pairs(obj:GetAttributes()) do
+			if type(attrVal) == "number" then
+				local la = string.lower(attrName)
+				if not foundMag and (la == "ammo" or la == "mag" or la == "currentammo" or la == "clip" or string.find(la, "magammo")) then
+					magVal = attrVal
+					foundMag = true
+				elseif not foundReserve and (la == "reserve" or la == "maxammo" or la == "totalammo" or string.find(la, "reserve")) then
+					reserveVal = attrVal
+					foundReserve = true
+				end
+			end
+		end
+
+		for _, desc in ipairs(obj:GetDescendants()) do
+			if desc:IsA("IntValue") or desc:IsA("NumberValue") then
+				local ln = string.lower(desc.Name)
+				if not foundMag and (ln == "ammo" or ln == "mag" or ln == "currentammo" or ln == "clip") then
+					magVal = desc.Value
+					foundMag = true
+				elseif not foundReserve and (ln == "reserve" or ln == "maxammo" or ln == "totalammo") then
+					reserveVal = desc.Value
+					foundReserve = true
+				end
+			end
+		end
+	end
+
+	if not foundMag then scanContainer(tool) end
+	if not foundMag then scanContainer(LocalPlayer.Character) end
+	if not foundMag then scanContainer(LocalPlayer) end
+
+	local magText = foundMag and tostring(math.floor(magVal)) or "?"
+	local resText = foundReserve and tostring(math.floor(reserveVal)) or "?"
+	local statusTag = ""
+	if foundMag and magVal <= 0 then
+		statusTag = " [EMPTY!]"
+	elseif foundMag and magVal <= 3 then
+		statusTag = " [LOW]"
+	end
+
+	return {
+		weaponName = weaponName,
+		kind = "GUN",
+		mag = magVal,
+		reserve = reserveVal,
+		hasAmmoData = foundMag,
+		summary = string.format("Gun: %s | Mag: %s / %s%s", weaponName, magText, resText, statusTag)
+	}
+end
+
+local function HasAvailableGunAmmo()
+	local info = GetLiveWeaponAmmoInfo()
+	if info.kind == "MELEE" then
+		return true
+	end
+	if not info.hasAmmoData then
+		return true
+	end
+	return (info.mag or 0) > 0
+end
+
+-- ================= ZOMBIE DETECTION & DEAD CHECK =================
+local function IsZombieAlive(model)
+	if not model or not model.Parent then
+		return false
+	end
+	local lowerName = string.lower(model.Name)
+	if string.find(lowerName, "dead") or string.find(lowerName, "corpse") then
+		return false
+	end
+	if model:GetAttribute("Dead") == true or model:GetAttribute("IsDead") == true then
+		return false
+	end
+	local hpAttr = model:GetAttribute("Health") or model:GetAttribute("HP")
+	if typeof(hpAttr) == "number" and hpAttr <= 0 then
+		return false
+	end
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.Health <= 0 then
+		return false
+	end
+	return true
+end
+
+local function FindPartOnZombie(model, preferredPartName, checkDead)
+	if checkDead and not IsZombieAlive(model) then
+		return nil
+	end
+
+	if preferredPartName and preferredPartName ~= "" then
+		local exact = model:FindFirstChild(preferredPartName, true)
+		if exact and exact:IsA("BasePart") then
+			return exact
+		end
+	end
+
+	for _, fallbackName in ipairs(PART_PRIORITY) do
+		local fb = model:FindFirstChild(fallbackName, true)
+		if fb and fb:IsA("BasePart") then
+			return fb
+		end
+	end
+
+	return model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function CollectActiveZombies(checkDead)
+	local list = {}
+	local seen = {}
+
+	local function appendFrom(folder)
+		if not folder then return end
+		for _, m in ipairs(folder:GetChildren()) do
+			if m:IsA("Model") and not seen[m] then
+				if not checkDead or IsZombieAlive(m) then
+					seen[m] = true
+					table.insert(list, m)
+				end
+			end
+		end
+	end
+
+	appendFrom(Workspace:FindFirstChild("Zombies"))
+	if #list == 0 then
+		appendFrom(Workspace:FindFirstChild("ZombieVisuals"))
+	end
+
+	return list
+end
+
+local function GetLocalRoot()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChildWhichIsA("BasePart")
+end
+
+local function GetAuraOriginPos()
+	local root = GetLocalRoot()
+	if root then
+		return root.Position
+	end
+	if Camera then
+		return Camera.CFrame.Position
+	end
+	return nil
+end
+
+local function GetZombiesInsideSwingFOV(fovRadius, partName, checkDead, maxDist)
+	local matches = {}
+	if not Camera then return matches end
+
+	local originPos = GetAuraOriginPos()
+	if not originPos then return matches end
+
+	local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+	for _, zombie in ipairs(CollectActiveZombies(checkDead)) do
+		local targetPart = FindPartOnZombie(zombie, partName, checkDead)
+		if targetPart then
+			local worldDist = (targetPart.Position - originPos).Magnitude
+			if worldDist <= maxDist then
+				local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
+				if onScreen and screenPos.Z > 0 then
+					local screenPt = Vector2.new(screenPos.X, screenPos.Y)
+					local fovDist = (screenPt - screenCenter).Magnitude
+					if fovDist <= fovRadius then
+						table.insert(matches, {
+							part = targetPart,
+							worldDist = worldDist,
+							fovDist = fovDist
+						})
+					end
+				end
+			end
+		end
+	end
+
+	table.sort(matches, function(a, b)
+		return a.fovDist < b.fovDist
+	end)
+
+	return matches
+end
+
+-- Helper Touch Melee / Punch (RZ_Settings.touch)
+local function TriggerTouchMeleePulse(duration)
+	if not RZSettings or type(RZSettings.touch) ~= "table" then
+		return
+	end
+	local t = RZSettings.touch
+	if type(t.held) == "table" then
+		t.held.Melee = true
+		task.delay(duration or 0.08, function()
+			if t and type(t.held) == "table" and not Config.SwingAura then
+				t.held.Melee = nil
+			end
+		end)
+	end
+end
+
+-- ================= HIT AURA (GUN / GENERAL HIT, CEK MAG AMMO) =================
+local lastHitAuraFire = 0
+RunService.Heartbeat:Connect(function()
+	if not Config.HitAura then return end
+	if not HitRemote or not HitRemote:IsA("RemoteEvent") then return end
+	if Config.RequireWeaponForHitAura and not IsHoldingWeapon() then return end
+
+	if Config.MeleeNeverUsesGunAmmo and IsHoldingMelee() then
+		return
+	end
+
+	if Config.StopHitWhenMagEmpty and not HasAvailableGunAmmo() then
+		return
+	end
+
+	local now = os.clock()
+	if now - lastHitAuraFire < Config.HitAuraRate then return end
+
+	local originPos = GetAuraOriginPos()
+	if not originPos then return end
+
+	local firedCount = 0
+	for _, zombie in ipairs(CollectActiveZombies(Config.DeadCheck)) do
+		local targetPart = FindPartOnZombie(zombie, Config.HitAuraPart, Config.DeadCheck)
+		if targetPart then
+			local dist = (targetPart.Position - originPos).Magnitude
+			if dist <= Config.HitAuraRadius then
+				local hitPos = targetPart.Position
+				local delta = hitPos - originPos
+				local dir = delta.Magnitude > 0.001 and delta.Unit or Vector3.new(0, 0, -1)
+				local normal = -dir
+
+				pcall(function()
+					HitRemote:FireServer(targetPart, hitPos, normal, dir)
+				end)
+				firedCount = firedCount + 1
+			end
+		end
+	end
+
+	if firedCount > 0 then
+		lastHitAuraFire = now
+	end
+end)
+
+-- ================= SWING AURA (FOV CIRCLE + DELAY + TOUCH MELEE/PUNCH) =================
+local lastSwingAuraTick = 0
+RunService.Heartbeat:Connect(function()
+	if not Config.SwingAura then
+		if RZSettings and type(RZSettings.touch) == "table" and type(RZSettings.touch.held) == "table" then
+			RZSettings.touch.held.Melee = nil
+		end
+		return
+	end
+
+	if Config.SwingAuraRequireHold and not IsHoldingWeapon() then
+		return
+	end
+
+	local holdingMelee = IsHoldingMelee()
+	if not holdingMelee and Config.StopHitWhenMagEmpty and not HasAvailableGunAmmo() then
+		return
+	end
+
+	local now = os.clock()
+	if now - lastSwingAuraTick < Config.SwingAuraRate then
+		return
+	end
+
+	local originPos = GetAuraOriginPos()
+	if not originPos then return end
+
+	local targets = GetZombiesInsideSwingFOV(
+		Config.SwingAuraFOV,
+		Config.SwingAuraPart,
+		Config.DeadCheck,
+		Config.SwingAuraMaxDist
+	)
+
+	if #targets == 0 then
+		if RZSettings and type(RZSettings.touch) == "table" and type(RZSettings.touch.held) == "table" then
+			RZSettings.touch.held.Melee = nil
+		end
+		return
+	end
+
+	local sentAny = false
+	if holdingMelee and Config.UseTouchMeleePulse then
+		TriggerTouchMeleePulse(math.clamp(Config.SwingAuraRate * 0.75, 0.05, 0.25))
+	end
+
+	for _, entry in ipairs(targets) do
+		local part = entry.part
+		local hitPos = part.Position
+		local delta = hitPos - originPos
+		local dir = delta.Magnitude > 0.001 and delta.Unit or (Camera and Camera.CFrame.LookVector or Vector3.new(0, 0, -1))
+		local normal = -dir
+
+		pcall(function()
+			if holdingMelee then
+				if MeleeRemote and MeleeRemote:IsA("RemoteEvent") then
+					MeleeRemote:FireServer(GetActiveMeleeName(), false, dir)
+				end
+				if not Config.MeleeNeverUsesGunAmmo and HitRemote and HitRemote:IsA("RemoteEvent") then
+					HitRemote:FireServer(part, hitPos, normal, dir)
+				end
+			else
+				if HitRemote and HitRemote:IsA("RemoteEvent") then
+					HitRemote:FireServer(part, hitPos, normal, dir)
+				end
+			end
+		end)
+		sentAny = true
+	end
+
+	if sentAny then
+		lastSwingAuraTick = now
+	end
+end)
+
+-- ================= SWING FOV OVERLAY =================
+pcall(function()
+	RunService:UnbindFromRenderStep("RedroseHub_SwingFovStep")
+	RunService:UnbindFromRenderStep("RZ_AimAssistStep")
+end)
+
+RunService:BindToRenderStep("RedroseHub_SwingFovStep", Enum.RenderPriority.Camera.Value + 5, function()
+	if not Camera then
+		swingFovFrame.Visible = false
+		return
+	end
+
+	local cx = Camera.ViewportSize.X / 2
+	local cy = Camera.ViewportSize.Y / 2
+
+	swingFovFrame.Size = UDim2.fromOffset(Config.SwingAuraFOV * 2, Config.SwingAuraFOV * 2)
+	swingFovFrame.Position = UDim2.fromOffset(cx, cy)
+	swingFovFrame.Visible = Config.SwingAura and Config.ShowSwingFOV
+end)
+
+-- ================= POWER-UP MAGNET =================
+RunService.Heartbeat:Connect(function()
+	if not Config.PowerMagnet then return end
+	local dropsFolder = Workspace:FindFirstChild("RZ_Drops")
+	local localRoot = GetLocalRoot()
+	if not dropsFolder or not localRoot then return end
+
+	for _, drop in ipairs(dropsFolder:GetChildren()) do
+		if drop:IsA("Model") then
+			local pivotPos = drop:GetPivot().Position
+			local dist = (pivotPos - localRoot.Position).Magnitude
+			if dist <= Config.MagnetRadius and dist > 1.5 then
+				pcall(function()
+					drop:PivotTo(CFrame.new(pivotPos:Lerp(localRoot.Position, 0.35)))
+				end)
+			end
+		elseif drop:IsA("BasePart") then
+			local dist = (drop.Position - localRoot.Position).Magnitude
+			if dist <= Config.MagnetRadius and dist > 1.5 then
+				drop.CFrame = CFrame.new(drop.Position:Lerp(localRoot.Position, 0.35))
+			end
+		end
+	end
+end)
+
+-- ================= MOVEMENT & VISUALS =================
+RunService.Heartbeat:Connect(function()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if Config.LoopWalkSpeed then hum.WalkSpeed = Config.WalkSpeed end
+		if Config.LoopJumpPower then
+			hum.UseJumpPower = true
+			hum.JumpPower = Config.JumpPower
+		end
+		if Config.LoopHipHeight then hum.HipHeight = Config.HipHeight end
+	end
+	if Config.NoFog then
+		Lighting.FogEnd = 1e6
+		Lighting.FogStart = 1e5
+		for _, obj in ipairs(Lighting:GetDescendants()) do
+			if obj:IsA("Atmosphere") then obj.Density = 0 end
+		end
+	end
+	if Config.Fullbright then
+		Lighting.Brightness = 2
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(200, 200, 200)
+		Lighting.OutdoorAmbient = Color3.fromRGB(200, 200, 200)
+	end
+	if Config.AntiLag then
+		pcall(function()
+			Workspace:SetAttribute("CL_SwingOff", true)
+			Workspace:SetAttribute("RZ_NukeFxOff", true)
+			Workspace:SetAttribute("RZ_ProfLabelsOff", true)
+			Workspace:SetAttribute("RZ_DiagGunFxOff", true)
+			Workspace:SetAttribute("RZ_DiagHitFxOff", true)
+			Workspace:SetAttribute("RZ_DiagSplatOff", true)
+			Workspace:SetAttribute("RZ_DiagFlashOff", true)
+			Workspace:SetAttribute("RZ_DiagRagdollOff", true)
+			Workspace:SetAttribute("RZ_DiagShotSndOff", true)
+			Workspace:SetAttribute("RZ_DiagLightShadowOff", true)
+			Workspace:SetAttribute("RZ_DiagSunShadowOff", true)
+			Workspace:SetAttribute("RZ_FXLoadOff", true)
+		end)
+		Lighting.GlobalShadows = false
+	end
+end)
+
+RunService.Stepped:Connect(function()
+	if Config.Noclip and LocalPlayer.Character then
+		for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+			if part:IsA("BasePart") then part.CanCollide = false end
+		end
+	end
+end)
+
+LocalPlayer.Idled:Connect(function()
+	if Config.AntiAFK then
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end
+end)
+
+-- ================= RAYFIELD UI TABS =================
+local CombatTab = Window:CreateTab("Combat", 4483362458)
+local DropsTab = Window:CreateTab("Weapon & Drops", 4483362458)
+local MoveTab = Window:CreateTab("Movement", 4483362458)
+local VisualTab = Window:CreateTab("Visual & Perf", 4483362458)
+
+local LiveWeaponLabel = DropsTab:CreateParagraph({
+	Title = "Live Weapon & Mag Info",
+	Content = "Weapon: None | Mag: ? / ?"
+})
+
+task.spawn(function()
+	while task.wait(0.25) do
+		if LiveWeaponLabel and LiveWeaponLabel.Set then
+			local info = GetLiveWeaponAmmoInfo()
+			pcall(function()
+				LiveWeaponLabel:Set({
+					Title = "Live Weapon & Mag Info",
+					Content = info.summary
+				})
+			end)
+		end
+	end
+end)
+
+CombatTab:CreateSection("Swing Aura & Melee / Punch")
+CombatTab:CreateToggle({ Name = "Swing Aura", CurrentValue = false, Callback = function(v) Config.SwingAura = v end })
+CombatTab:CreateToggle({ Name = "Show Swing FOV Circle", CurrentValue = true, Callback = function(v) Config.ShowSwingFOV = v end })
+CombatTab:CreateToggle({ Name = "Touch Melee / Punch State", CurrentValue = true, Callback = function(v) Config.UseTouchMeleePulse = v end })
+CombatTab:CreateToggle({ Name = "Melee Never Uses Gun Ammo", CurrentValue = true, Callback = function(v) Config.MeleeNeverUsesGunAmmo = v end })
+CombatTab:CreateToggle({ Name = "Require Held Weapon (Swing)", CurrentValue = false, Callback = function(v) Config.SwingAuraRequireHold = v end })
+CombatTab:CreateDropdown({ Name = "Swing Target Part", Options = { "Head", "Torso", "HumanoidRootPart", "Root", "LeftArm", "RightArm" }, CurrentOption = { "Head" }, Callback = function(opt) Config.SwingAuraPart = opt[1] end })
+CombatTab:CreateSlider({ Name = "Swing FOV Radius (px)", Range = { 40, 350 }, Increment = 5, CurrentValue = 130, Callback = function(v) Config.SwingAuraFOV = v end })
+CombatTab:CreateSlider({ Name = "Swing Hit Delay (x0.05s)", Range = { 2, 20 }, Increment = 1, CurrentValue = 4, Callback = function(v) Config.SwingAuraRate = v * 0.05 end })
+CombatTab:CreateSlider({ Name = "Swing Max World Dist", Range = { 10, 120 }, Increment = 5, CurrentValue = 35, Callback = function(v) Config.SwingAuraMaxDist = v end })
+
+CombatTab:CreateSection("Hit Aura (No Camera Dir)")
+CombatTab:CreateToggle({ Name = "Hit Aura", CurrentValue = false, Callback = function(v) Config.HitAura = v end })
+CombatTab:CreateToggle({ Name = "Dead Check", CurrentValue = true, Callback = function(v) Config.DeadCheck = v end })
+CombatTab:CreateToggle({ Name = "Stop Hit When Mag Empty", CurrentValue = true, Callback = function(v) Config.StopHitWhenMagEmpty = v end })
+CombatTab:CreateToggle({ Name = "Require Held Weapon (Hit Aura)", CurrentValue = false, Callback = function(v) Config.RequireWeaponForHitAura = v end })
+CombatTab:CreateDropdown({ Name = "Hit Aura Part", Options = { "Head", "Torso", "HumanoidRootPart", "Root", "LeftArm", "RightArm" }, CurrentOption = { "Head" }, Callback = function(opt) Config.HitAuraPart = opt[1] end })
+CombatTab:CreateSlider({ Name = "Hit Aura Radius (Studs)", Range = { 5, 200 }, Increment = 5, CurrentValue = 200, Callback = function(v) Config.HitAuraRadius = v end })
+
+DropsTab:CreateSection("Power-Up Drops")
+DropsTab:CreateToggle({ Name = "Power-Up Magnet Radius", CurrentValue = false, Callback = function(v) Config.PowerMagnet = v end })
+DropsTab:CreateSlider({ Name = "Magnet Radius", Range = { 10, 120 }, Increment = 2, CurrentValue = 35, Callback = function(v) Config.MagnetRadius = v end })
+
+MoveTab:CreateSection("Character Movement")
+MoveTab:CreateToggle({ Name = "Loop WalkSpeed", CurrentValue = false, Callback = function(v) Config.LoopWalkSpeed = v end })
+MoveTab:CreateSlider({ Name = "WalkSpeed", Range = { 16, 100 }, Increment = 1, CurrentValue = 24, Callback = function(v) Config.WalkSpeed = v end })
+MoveTab:CreateToggle({ Name = "Loop JumpPower", CurrentValue = false, Callback = function(v) Config.LoopJumpPower = v end })
+MoveTab:CreateSlider({ Name = "JumpPower", Range = { 30, 150 }, Increment = 1, CurrentValue = 65, Callback = function(v) Config.JumpPower = v end })
+MoveTab:CreateToggle({ Name = "Loop HipHeight", CurrentValue = false, Callback = function(v) Config.LoopHipHeight = v end })
+MoveTab:CreateSlider({ Name = "HipHeight", Range = { 0, 15 }, Increment = 0.5, CurrentValue = 2, Callback = function(v) Config.HipHeight = v end })
+MoveTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
+MoveTab:CreateToggle({ Name = "Anti-AFK", CurrentValue = false, Callback = function(v) Config.AntiAFK = v end })
+
+VisualTab:CreateSection("Environment & Performance")
+VisualTab:CreateToggle({ Name = "NoFog", CurrentValue = false, Callback = function(v) Config.NoFog = v end })
+VisualTab:CreateToggle({ Name = "Fullbright", CurrentValue = false, Callback = function(v) Config.Fullbright = v end })
+VisualTab:CreateToggle({ Name = "AntiLag (RZ + Particles)", CurrentValue = false, Callback = function(v) Config.AntiLag = v end })
