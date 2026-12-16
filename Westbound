@@ -1,14 +1,23 @@
 -- 🥀RedroseHub | West Bound (Rayfield UI)
+local ALLOWED_PLACE_IDS = {
+	[2474168535] = true, -- Westbound 1911: Part 2
+}
+
+if not ALLOWED_PLACE_IDS[game.PlaceId] then
+	return
+end
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
 
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
-
 pcall(function()
 	local networkPause = game:GetService("CoreGui").RobloxGui:FindFirstChild("CoreScripts/NetworkPause", true)
 	if networkPause then
 		networkPause:Destroy()
 	end
 end)
-
 local S = {
 	Config = {
 		KillAura = false,
@@ -66,9 +75,7 @@ local S = {
 		MinimizeKey = "LeftControl"
 	}
 }
-
 getgenv().RedroseHubConfig = S.Config
-
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -79,16 +86,13 @@ local VirtualUser = game:GetService("VirtualUser")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 local HttpService = game:GetService("HttpService")
-
 local SAVE_FOLDER = "RedroseHub"
 local SAVE_FILE = SAVE_FOLDER .. "/West Bound.json"
-
 local function EnsureFolder()
 	if not isfolder(SAVE_FOLDER) then
 		makefolder(SAVE_FOLDER)
 	end
 end
-
 local function SaveConfig()
 	pcall(function()
 		EnsureFolder()
@@ -99,7 +103,6 @@ local function SaveConfig()
 		writefile(SAVE_FILE, HttpService:JSONEncode(data))
 	end)
 end
-
 local function LoadConfig()
 	pcall(function()
 		if isfile(SAVE_FILE) then
@@ -113,15 +116,12 @@ local function LoadConfig()
 		end
 	end)
 end
-
 LoadConfig()
 S.Config.HorseSprintSpeed = math.clamp(tonumber(S.Config.HorseSprintSpeed) or 90, 40, 90)
-
 local Teams = game:GetService("Teams")
 local Civilians = Teams:FindFirstChild("Civilians")
 local currentTarget = nil
 local isHoldingGun = false
-
 local function ApplyLassoHook(lasso)
 	if not lasso then return end
 	local throwMod = lasso:FindFirstChild("ThrowLasso", true)
@@ -165,7 +165,6 @@ local function ApplyLassoHook(lasso)
 		end
 	end
 end
-
 LocalPlayer.CharacterAdded:Connect(function(char)
 	char.ChildAdded:Connect(function(c)
 		if c:IsA("Tool") and (c.Name:find("Lasso") or c.Name:find("Throw")) then
@@ -173,19 +172,16 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 		end
 	end)
 end)
-
 LocalPlayer.Backpack.ChildAdded:Connect(function(c)
 	if c:IsA("Tool") and (c.Name:find("Lasso") or c.Name:find("Throw")) then
 		ApplyLassoHook(c)
 	end
 end)
-
 for _, c in ipairs(LocalPlayer.Backpack:GetChildren()) do
 	if c:IsA("Tool") and (c.Name:find("Lasso") or c.Name:find("Throw")) then
 		ApplyLassoHook(c)
 	end
 end
-
 if LocalPlayer.Character then
 	for _, c in ipairs(LocalPlayer.Character:GetChildren()) do
 		if c:IsA("Tool") and (c.Name:find("Lasso") or c.Name:find("Throw")) then
@@ -193,16 +189,13 @@ if LocalPlayer.Character then
 		end
 	end
 end
-
 LocalPlayer.Idled:Connect(function()
 	VirtualUser:CaptureController()
 	VirtualUser:ClickButton2(Vector2.new())
 end)
-
 local FriendCache = {}
 local RobTargetsCache = {}
 local LastCacheUpdate = 0
-
 local function GetRobTargets()
 	local now = os.clock()
 	if now - LastCacheUpdate > 5 then
@@ -224,7 +217,6 @@ local function GetRobTargets()
 	end
 	return RobTargetsCache
 end
-
 local FloatGui = Instance.new("ScreenGui")
 FloatGui.Name = "RedroseHubFloatGui"
 FloatGui.ResetOnSpawn = false
@@ -233,7 +225,6 @@ pcall(function() FloatGui.Parent = game:GetService("CoreGui") end)
 if not FloatGui.Parent then
 	FloatGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 end
-
 local function setFloatStrokeActive(stroke, active)
 	if not stroke then return end
 	local oldGradient = stroke:FindFirstChildOfClass("UIGradient")
@@ -265,7 +256,6 @@ local function setFloatStrokeActive(stroke, active)
 		end)
 	end
 end
-
 local function CreateFloatButton(name, text, defaultPos, configKey)
 	local btn = Instance.new("TextButton")
 	btn.Name = name
@@ -286,21 +276,17 @@ local function CreateFloatButton(name, text, defaultPos, configKey)
 	btn.TextWrapped = true
 	btn.Visible = false
 	btn.Parent = FloatGui
-
 	local sizeConstraint = Instance.new("UITextSizeConstraint", btn)
 	sizeConstraint.MaxTextSize = 16
 	sizeConstraint.MinTextSize = 8
-
 	local pad = Instance.new("UIPadding", btn)
 	pad.PaddingTop = UDim.new(0.2, 0)
 	pad.PaddingBottom = UDim.new(0.2, 0)
 	pad.PaddingLeft = UDim.new(0.12, 0)
 	pad.PaddingRight = UDim.new(0.12, 0)
-
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0.25, 0)
+	Instance.new("UICner", btn).CornerRadius = UDim.new(0.25, 0)
 	local stroke = Instance.new("UIStroke", btn)
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-
 	local dragging, moved, dragStart, startPos = false, false, nil, nil
 	btn.InputBegan:Connect(function(input)
 		if dragging then return end
@@ -311,7 +297,6 @@ local function CreateFloatButton(name, text, defaultPos, configKey)
 			startPos = btn.Position
 		end
 	end)
-
 	UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			local delta = input.Position - dragStart
@@ -321,7 +306,6 @@ local function CreateFloatButton(name, text, defaultPos, configKey)
 			btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
 	end)
-
 	UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			if dragging then
@@ -333,15 +317,12 @@ local function CreateFloatButton(name, text, defaultPos, configKey)
 			end
 		end
 	end)
-
 	local function checkMoved() return moved end
 	local function resetMoved() moved = false end
 	return btn, stroke, checkMoved, resetMoved
 end
-
 local AuraBtn, auraStroke, auraMoved, auraReset = CreateFloatButton("RedroseAuraBtn", "🥀 Aura", UDim2.new(0.92, 0, 0.15, 0), "FloatAuraPos")
 setFloatStrokeActive(auraStroke, false)
-
 local isRobbing = false
 AuraBtn.MouseButton1Click:Connect(function()
 	if auraMoved() then auraReset() return end
@@ -391,10 +372,8 @@ AuraBtn.MouseButton1Click:Connect(function()
 		setFloatStrokeActive(auraStroke, false)
 	end)
 end)
-
 local AimNPCBtn, aimNPCStroke, aimNPCMoved, aimNPCReset = CreateFloatButton("RedroseAimNPCBtn", "🥀 Aim", UDim2.new(0.8, 0, 0.15, 0), "FloatAimNPCPos")
 setFloatStrokeActive(aimNPCStroke, S.Config.AimNPC)
-
 local isSilentAimHooked = false
 local function InitSilentAimHook()
 	if isSilentAimHooked then return end
@@ -414,7 +393,6 @@ local function InitSilentAimHook()
 		return origCreateShot(data)
 	end
 end
-
 AimNPCBtn.MouseButton1Click:Connect(function()
 	if aimNPCMoved() then aimNPCReset() return end
 	S.Config.AimNPC = not S.Config.AimNPC
@@ -424,7 +402,6 @@ AimNPCBtn.MouseButton1Click:Connect(function()
 	end
 	SaveConfig()
 end)
-
 local fovGui = Instance.new("ScreenGui")
 fovGui.Name = "RedroseHubFOVUI"
 fovGui.ResetOnSpawn = false
@@ -434,7 +411,6 @@ pcall(function() fovGui.Parent = game:GetService("CoreGui") end)
 if not fovGui.Parent then
 	fovGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 end
-
 local fovCircle = Instance.new("Frame")
 fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
 fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -444,16 +420,13 @@ fovCircle.BorderSizePixel = 0
 fovCircle.ClipsDescendants = true
 fovCircle.Visible = false
 fovCircle.Parent = fovGui
-
 local corner = Instance.new("UICorner")
 corner.CornerRadius = UDim.new(1, 0)
 corner.Parent = fovCircle
-
 local strokeCircle = Instance.new("UIStroke", fovCircle)
 strokeCircle.Color = Color3.fromRGB(255, 92, 134)
 strokeCircle.Transparency = 0
 strokeCircle.Thickness = 2
-
 local LogoGui = Instance.new("ScreenGui")
 LogoGui.Name = "RedroseHubLogoGui"
 LogoGui.ResetOnSpawn = false
@@ -462,7 +435,6 @@ pcall(function() LogoGui.Parent = game:GetService("CoreGui") end)
 if not LogoGui.Parent then
 	LogoGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 end
-
 local LogoFrame = Instance.new("Frame")
 LogoFrame.Size = UDim2.new(0, 48, 0, 48)
 LogoFrame.Position = UDim2.new(0, 10, 0.5, -24)
@@ -471,13 +443,10 @@ LogoFrame.BackgroundTransparency = 0.15
 LogoFrame.BorderSizePixel = 0
 LogoFrame.Parent = LogoGui
 Instance.new("UICorner", LogoFrame).CornerRadius = UDim.new(0.25, 0)
-
 local logoStroke = Instance.new("UIStroke", LogoFrame)
 logoStroke.Color = Color3.fromRGB(235, 72, 118)
 logoStroke.Thickness = 1.6
-
 local logoScale = Instance.new("UIScale", LogoFrame)
-
 local LogoLabel = Instance.new("TextLabel")
 LogoLabel.Size = UDim2.new(1, 0, 1, 0)
 LogoLabel.BackgroundTransparency = 1
@@ -486,14 +455,12 @@ LogoLabel.TextSize = 22
 LogoLabel.Font = Enum.Font.GothamBold
 LogoLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 LogoLabel.Parent = LogoFrame
-
 local LogoBtn = Instance.new("TextButton")
 LogoBtn.Size = UDim2.new(1, 0, 1, 0)
 LogoBtn.BackgroundTransparency = 1
 LogoBtn.Text = ""
 LogoBtn.ZIndex = 5
 LogoBtn.Parent = LogoFrame
-
 LogoBtn.MouseButton1Down:Connect(function()
 	TweenService:Create(logoScale, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 0.92 }):Play()
 end)
@@ -503,7 +470,6 @@ end)
 LogoBtn.MouseLeave:Connect(function()
 	TweenService:Create(logoScale, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 end)
-
 local function resolveKeyCode(value, fallback)
 	if typeof(value) == "EnumItem" and value.EnumType == Enum.KeyCode then
 		if value ~= Enum.KeyCode.Unknown then return value end
@@ -516,14 +482,11 @@ local function resolveKeyCode(value, fallback)
 	end
 	return fallback
 end
-
 local minimizeKey = resolveKeyCode(S.Config.MinimizeKey, Enum.KeyCode.LeftControl)
 S.Config.MinimizeKey = minimizeKey.Name
-
 local lastToggleTime = 0
 local Window = nil
 local uiHidden = false
-
 local function toggleUI()
 	local now = tick()
 	if now - lastToggleTime < 0.25 then return end
@@ -536,7 +499,6 @@ local function toggleUI()
 		end
 	end)
 end
-
 do
 	local activeInput, dragStart, startPos, clickStartPos, didDrag = nil, nil, nil, nil, false
 	LogoBtn.InputBegan:Connect(function(input)
@@ -548,7 +510,6 @@ do
 			didDrag = false
 		end
 	end)
-
 	UserInputService.InputChanged:Connect(function(input)
 		if not activeInput then return end
 		local isMatchingDrag = (input == activeInput) or (activeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
@@ -562,7 +523,6 @@ do
 			end
 		end
 	end)
-
 	UserInputService.InputEnded:Connect(function(input)
 		if activeInput and input == activeInput then
 			local pos = Vector2.new(input.Position.X, input.Position.Y)
@@ -579,15 +539,12 @@ do
 		end
 	end)
 end
-
 local processedChars = {}
-
 local function removeOutline(character)
 	if not character then return end
 	local h = character:FindFirstChild("RedroseHubOutline")
 	if h then h:Destroy() end
 end
-
 local function addOutline(character)
 	if not character then return end
 	local hum = character:FindFirstChildOfClass("Humanoid")
@@ -602,7 +559,6 @@ local function addOutline(character)
 	h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	h.Parent = character
 end
-
 local function removeHeadHitbox(character)
 	if not character then return end
 	processedChars[character] = nil
@@ -624,7 +580,6 @@ local function removeHeadHitbox(character)
 	head.Material = Enum.Material.Plastic
 	head.Massless = false
 end
-
 task.spawn(function()
 	while true do
 		task.wait(1)
@@ -699,7 +654,6 @@ task.spawn(function()
 		end
 	end
 end)
-
 local function clearPlayerESP()
 	for _, player in ipairs(Players:GetPlayers()) do
 		local char = player.Character
@@ -714,7 +668,6 @@ local function clearPlayerESP()
 		end
 	end
 end
-
 local function updateESP()
 	if not S.Config.ESPEnabled then return end
 	for _, player in ipairs(Players:GetPlayers()) do
@@ -734,7 +687,6 @@ local function updateESP()
 						esp.StudsOffset = Vector3.new(0, 1.2, 0)
 						esp.AlwaysOnTop = true
 						esp.MaxDistance = math.huge
-
 						local nameText = Instance.new("TextLabel")
 						nameText.Name = "NameText"
 						nameText.Parent = esp
@@ -748,7 +700,6 @@ local function updateESP()
 						nameText.TextStrokeTransparency = 0
 						nameText.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 						nameText.RichText = true
-
 						local hpText = Instance.new("TextLabel")
 						hpText.Name = "HPText"
 						hpText.Parent = esp
@@ -762,10 +713,8 @@ local function updateESP()
 						hpText.TextStrokeTransparency = 0
 						hpText.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 						hpText.RichText = true
-
 						esp.Parent = head
 					end
-
 					local hp = math.floor(hum.Health)
 					local teamColor = Color3.fromRGB(255, 255, 255)
 					local tR, tG, tB = 255, 255, 255
@@ -776,7 +725,6 @@ local function updateESP()
 					end
 					local hpRatio = hum.MaxHealth > 0 and (hum.Health / hum.MaxHealth) or 0
 					local hpColor = hpRatio > 0.7 and "rgb(0, 255, 127)" or hpRatio > 0.3 and "rgb(255, 200, 0)" or "rgb(255, 50, 50)"
-
 					local nameLabel = esp:FindFirstChild("NameText")
 					local hpLabel = esp:FindFirstChild("HPText")
 					local cam = workspace.CurrentCamera
@@ -787,7 +735,6 @@ local function updateESP()
 					if hpLabel then
 						hpLabel.Text = string.format('<font color="%s">%d HP</font>', hpColor, hp)
 					end
-
 					local isWhitelisted = S.Config.WhitelistPlayers and S.Config.WhitelistPlayers[player.Name]
 					if S.Config.HeadboxEnabled and not isWhitelisted then
 						if chams then chams:Destroy() end
@@ -811,9 +758,7 @@ local function updateESP()
 		end
 	end
 end
-
 local ESPAnimalsEnabled = S.Config.ESPAnimals
-
 local function clearAnimalESP()
 	local animalsFolder = workspace:FindFirstChild("Animals")
 	if not animalsFolder then return end
@@ -825,7 +770,6 @@ local function clearAnimalESP()
 		end
 	end
 end
-
 local function updateAnimalESP()
 	if not ESPAnimalsEnabled then return end
 	local animalsFolder = workspace:FindFirstChild("Animals")
@@ -843,7 +787,6 @@ local function updateAnimalESP()
 					esp.Size = UDim2.new(0, 200, 0, 40)
 					esp.StudsOffset = Vector3.new(0, 2, 0)
 					esp.AlwaysOnTop = true
-
 					local nameText = Instance.new("TextLabel")
 					nameText.Name = "NameText"
 					nameText.Parent = esp
@@ -855,7 +798,6 @@ local function updateAnimalESP()
 					nameText.Font = Enum.Font.GothamBold
 					nameText.TextStrokeTransparency = 0
 					nameText.RichText = true
-
 					local hpText = Instance.new("TextLabel")
 					hpText.Name = "HPText"
 					hpText.Parent = esp
@@ -867,10 +809,8 @@ local function updateAnimalESP()
 					hpText.Font = Enum.Font.GothamBold
 					hpText.TextStrokeTransparency = 0
 					hpText.RichText = true
-
 					esp.Parent = torso
 				end
-
 				local hp = math.floor(hum.Health)
 				local cleanName = string.split(animal.Name, "{")[1] or animal.Name
 				local nameColor = "rgb(200,200,200)"
@@ -880,7 +820,6 @@ local function updateAnimalESP()
 				end
 				local hpRatio = hum.MaxHealth > 0 and (hum.Health / hum.MaxHealth) or 0
 				local hpColor = hpRatio > 0.7 and "rgb(0, 255, 127)" or hpRatio > 0.3 and "rgb(255, 200, 0)" or "rgb(255, 50, 50)"
-
 				local nameLabel = esp:FindFirstChild("NameText")
 				local hpLabel = esp:FindFirstChild("HPText")
 				local cam = workspace.CurrentCamera
@@ -897,10 +836,8 @@ local function updateAnimalESP()
 		end
 	end
 end
-
 local lastESPUpdate = 0
 local lastAnimalESPUpdate = 0
-
 RunService.RenderStepped:Connect(function()
 	if (S.Config.AimPlayer or S.Config.AimNPC or S.Config.AimLasso) and S.Config.FOVMode == "FOV" then
 		fovCircle.Visible = true
@@ -908,7 +845,6 @@ RunService.RenderStepped:Connect(function()
 	else
 		fovCircle.Visible = false
 	end
-
 	local now = os.clock()
 	if S.Config.ESPEnabled and (now - lastESPUpdate >= 0.05) then
 		lastESPUpdate = now
@@ -919,7 +855,6 @@ RunService.RenderStepped:Connect(function()
 		updateAnimalESP()
 	end
 end)
-
 task.spawn(function()
 	while true do
 		if S.Config.NoFog then
@@ -943,11 +878,9 @@ task.spawn(function()
 		task.wait(1)
 	end
 end)
-
 if _G.RedroseVelocityConnection then
 	_G.RedroseVelocityConnection:Disconnect()
 end
-
 _G.RedroseVelocityConnection = RunService.Heartbeat:Connect(function()
 	if not S.Config.NoclipEnabled and not S.Config.HorseHackEnabled then return end
 	local char = LocalPlayer.Character
@@ -978,7 +911,6 @@ _G.RedroseVelocityConnection = RunService.Heartbeat:Connect(function()
 		end
 	end
 end)
-
 pcall(function()
 	local Ragdoll = require(ReplicatedStorage:WaitForChild("SharedModules", 3):WaitForChild("Ragdoll", 3))
 	if type(Ragdoll) == "table" then
@@ -989,7 +921,6 @@ pcall(function()
 		end
 	end
 end)
-
 local OldNamecall
 OldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
 	local method = getnamecallmethod()
@@ -1004,7 +935,6 @@ OldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
 	end
 	return OldNamecall(self, ...)
 end)
-
 local oldIndex
 oldIndex = hookmetamethod(game, "__index", function(self, key)
 	if S.Config.LoopSpeedEnabled and not checkcaller() and type(self) == "userdata" and typeof(self) == "Instance" and key == "WalkSpeed" and self:IsA("Humanoid") then
@@ -1012,7 +942,6 @@ oldIndex = hookmetamethod(game, "__index", function(self, key)
 	end
 	return oldIndex(self, key)
 end)
-
 local oldNewIndex
 oldNewIndex = hookmetamethod(game, "__newindex", function(self, key, value)
 	if S.Config.LoopSpeedEnabled and not checkcaller() and type(self) == "userdata" and typeof(self) == "Instance" and key == "WalkSpeed" and self:IsA("Humanoid") then
@@ -1020,7 +949,6 @@ oldNewIndex = hookmetamethod(game, "__newindex", function(self, key, value)
 	end
 	return oldNewIndex(self, key, value)
 end)
-
 task.spawn(function()
 	while task.wait(0.1) do
 		if S.Config.LoopSpeedEnabled then
@@ -1032,7 +960,6 @@ task.spawn(function()
 		end
 	end
 end)
-
 task.spawn(function()
 	while true do
 		if S.Config.NoJumpCooldownEnabled then
@@ -1058,7 +985,6 @@ task.spawn(function()
 		end
 	end
 end)
-
 UserInputService.JumpRequest:Connect(function()
 	if S.Config.NoJumpCooldownEnabled then
 		pcall(function()
@@ -1072,7 +998,6 @@ UserInputService.JumpRequest:Connect(function()
 		end)
 	end
 end)
-
 local function IsTargetVisible(targetPart, myChar)
 	local origin = Camera.CFrame.Position
 	local direction = targetPart.Position - origin
@@ -1082,7 +1007,6 @@ local function IsTargetVisible(targetPart, myChar)
 	local result = workspace:Raycast(origin, direction, params)
 	return not (result and result.Instance and not result.Instance:IsDescendantOf(targetPart.Parent))
 end
-
 local function isFriend(player)
 	if not S.Config.FriendCheck then return false end
 	local userId = player.UserId
@@ -1098,7 +1022,6 @@ local function isFriend(player)
 	end
 	return false
 end
-
 task.spawn(function()
 	while task.wait(0.05) do
 		local char = LocalPlayer.Character
@@ -1116,13 +1039,11 @@ task.spawn(function()
 		local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
 		local bestTarget = nil
 		local shortest = math.huge
-
 		local function process(obj, isPlayer)
 			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local targetPartName = (S.Config.AimPart == "Body") and "HumanoidRootPart" or "Head"
 			local part = obj:FindFirstChild(targetPartName) or obj:FindFirstChild("Torso") or obj:FindFirstChild("LowerTorso") or obj:FindFirstChild("Head")
 			if not hum or hum.Health <= 0 or not part then return end
-
 			if isPlayer then
 				local plr = Players:GetPlayerFromCharacter(obj)
 				if not plr or plr == LocalPlayer then return end
@@ -1132,7 +1053,6 @@ task.spawn(function()
 					return
 				end
 			end
-
 			if S.Config.WallCheck and not IsTargetVisible(part, char) then return end
 			local pos, onScreen = Camera:WorldToViewportPoint(part.Position)
 			if not onScreen then return end
@@ -1144,7 +1064,6 @@ task.spawn(function()
 				end
 			end
 		end
-
 		if S.Config.AimPlayer or (S.Config.AimLasso and isLasso) then
 			for _, p in ipairs(Players:GetPlayers()) do
 				if p.Character then
@@ -1152,7 +1071,6 @@ task.spawn(function()
 				end
 			end
 		end
-
 		if S.Config.AimNPC then
 			local animalsFolder = workspace:FindFirstChild("Animals")
 			if animalsFolder then
@@ -1161,11 +1079,9 @@ task.spawn(function()
 				end
 			end
 		end
-
 		currentTarget = bestTarget
 	end
 end)
-
 Window = Rayfield:CreateWindow({
 	Name = "🥀RedroseHub",
 	Icon = 0,
@@ -1181,7 +1097,6 @@ Window = Rayfield:CreateWindow({
 	},
 	KeySystem = false
 })
-
 local Tabs = {
 	Aim = Window:CreateTab("Combat", "crosshair"),
 	Player = Window:CreateTab("Player", "user"),
@@ -1190,10 +1105,8 @@ local Tabs = {
 	Westbound = Window:CreateTab("Misc", "shield"),
 	Settings = Window:CreateTab("Settings", "settings")
 }
-
 -- ==================== COMBAT TAB ====================
 Tabs.Aim:CreateSection("Silent Aim")
-
 Tabs.Aim:CreateToggle({
 	Name = "Silent Aim Player",
 	CurrentValue = S.Config.AimPlayer,
@@ -1203,7 +1116,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateButton({
 	Name = "Gun Mods",
 	Callback = function()
@@ -1218,16 +1130,13 @@ Tabs.Aim:CreateButton({
 			end
 			return false
 		end
-
 		local function shouldPatch(stat)
 			local t = rawget(stat, "GunType")
 			return t == "Pistol" or t == "Rifle" or isJoalland(stat)
 		end
-
 		local function isSniper(stat)
 			return rawget(stat, "GunType") == "Sniper"
 		end
-
 		local function patchAll(stat)
 			if type(stat) ~= "table" then return end
 			pcall(function()
@@ -1263,7 +1172,6 @@ Tabs.Aim:CreateButton({
 				stat.camShakeResist = math.huge
 			end)
 		end
-
 		local function patchSniper(stat)
 			if type(stat) ~= "table" then return end
 			pcall(function()
@@ -1287,7 +1195,6 @@ Tabs.Aim:CreateButton({
 				stat.camShakeResist = math.huge
 			end)
 		end
-
 		pcall(function()
 			local GunStats = require(ReplicatedStorage:WaitForChild("GunScripts"):WaitForChild("GunStats"))
 			if GunStats.FanFirePrepTime ~= nil then
@@ -1311,7 +1218,6 @@ Tabs.Aim:CreateButton({
 				end
 			end
 		end)
-
 		for _, v in pairs(getgc(true)) do
 			if type(v) == "table" then
 				if shouldPatch(v) then
@@ -1321,7 +1227,6 @@ Tabs.Aim:CreateButton({
 				end
 			end
 		end
-
 		Rayfield:Notify({
 			Title = "🥀RedroseHub • Gun Mods",
 			Content = "No Recoil | Fast Fire | Fast Reload | Fast Equip",
@@ -1329,7 +1234,6 @@ Tabs.Aim:CreateButton({
 		})
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Silent Aim Animals",
 	CurrentValue = S.Config.AimNPC,
@@ -1340,7 +1244,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Silent Aim Lasso",
 	CurrentValue = S.Config.AimLasso,
@@ -1349,7 +1252,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateSlider({
 	Name = "FOV Radius",
 	Range = {50, 600},
@@ -1361,7 +1263,6 @@ Tabs.Aim:CreateSlider({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateDropdown({
 	Name = "Aim Part",
 	Options = {"Head", "Body"},
@@ -1371,7 +1272,6 @@ Tabs.Aim:CreateDropdown({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateDropdown({
 	Name = "FOV Mode",
 	Options = {"FOV", "No FOV"},
@@ -1381,7 +1281,6 @@ Tabs.Aim:CreateDropdown({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Team Check",
 	CurrentValue = S.Config.TeamCheck,
@@ -1390,7 +1289,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Friend Check",
 	CurrentValue = S.Config.FriendCheck,
@@ -1399,7 +1297,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Wall Check",
 	CurrentValue = S.Config.WallCheck,
@@ -1408,9 +1305,7 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateSection("Hit Box")
-
 Tabs.Aim:CreateToggle({
 	Name = "Enable Hit Box",
 	CurrentValue = S.Config.HeadboxEnabled,
@@ -1419,7 +1314,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateSlider({
 	Name = "Hit Box Size",
 	Range = {2, 70},
@@ -1431,9 +1325,7 @@ Tabs.Aim:CreateSlider({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateSection("Kill Aura")
-
 Tabs.Aim:CreateToggle({
 	Name = "Kill Aura",
 	CurrentValue = false,
@@ -1452,7 +1344,6 @@ Tabs.Aim:CreateToggle({
 					if not Tool then continue end
 					local Handle = Tool:FindFirstChild("Handle") or Tool:FindFirstChildWhichIsA("BasePart")
 					if not Handle then continue end
-
 					for _, Player in ipairs(Players:GetPlayers()) do
 						if Player == LocalPlayer or not Player.Character then continue end
 						if Player.Team and string.match(string.lower(Player.Team.Name), "civilian") then continue end
@@ -1477,7 +1368,6 @@ Tabs.Aim:CreateToggle({
 							end
 						end
 					end
-
 					local animalsFolder = workspace:FindFirstChild("Animals")
 					if animalsFolder then
 						for _, animal in ipairs(animalsFolder:GetChildren()) do
@@ -1506,7 +1396,6 @@ Tabs.Aim:CreateToggle({
 		end
 	end
 })
-
 local killAuraDistSaveThread = nil
 Tabs.Aim:CreateSlider({
 	Name = "Aura Distance",
@@ -1520,7 +1409,6 @@ Tabs.Aim:CreateSlider({
 		killAuraDistSaveThread = task.delay(0.5, SaveConfig)
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Kill Aura Team Check",
 	CurrentValue = S.Config.KillAuraTeamCheck,
@@ -1529,7 +1417,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Kill Aura Friend Check",
 	CurrentValue = S.Config.KillAuraFriendCheck,
@@ -1538,9 +1425,7 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateSection("Dynamite Target")
-
 Tabs.Aim:CreateToggle({
 	Name = "Dynamite Target",
 	CurrentValue = S.Config.DynamiteTargetEnabled,
@@ -1549,7 +1434,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Team Check Dynamite",
 	CurrentValue = S.Config.DynamiteTeamCheck,
@@ -1558,7 +1442,6 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Aim:CreateToggle({
 	Name = "Friend Check Dynamite",
 	CurrentValue = S.Config.DynamiteFriendCheck,
@@ -1567,10 +1450,8 @@ Tabs.Aim:CreateToggle({
 		SaveConfig()
 	end
 })
-
 -- ==================== ESP TAB ====================
 Tabs.ESP:CreateSection("Entities & Loot ESP")
-
 Tabs.ESP:CreateToggle({
 	Name = "ESP Players",
 	CurrentValue = S.Config.ESPEnabled,
@@ -1580,7 +1461,6 @@ Tabs.ESP:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.ESP:CreateToggle({
 	Name = "ESP Animals",
 	CurrentValue = S.Config.ESPAnimals,
@@ -1591,7 +1471,6 @@ Tabs.ESP:CreateToggle({
 		SaveConfig()
 	end
 })
-
 do
 	local itemsFolder = workspace:WaitForChild("Items", 9e9):WaitForChild("Items", 9e9)
 	local itemConfig = {
@@ -1602,7 +1481,6 @@ do
 	}
 	local itemHighlights = {}
 	local cleanupTick = tick()
-
 	local function getItemColor(item)
 		if not item then return itemConfig.DefaultColor end
 		if item:IsA("BasePart") then return item.Color end
@@ -1629,14 +1507,12 @@ do
 		end
 		return bestPart and bestPart.Color or itemConfig.DefaultColor
 	end
-
 	local function removeItemHighlight(item)
 		if itemHighlights[item] then
 			itemHighlights[item]:Destroy()
 			itemHighlights[item] = nil
 		end
 	end
-
 	local function createItemHighlight(item)
 		if itemHighlights[item] then return end
 		local oldH = item:FindFirstChild("RedroseItemESP")
@@ -1654,7 +1530,6 @@ do
 			itemHighlights[item] = highlight
 		end
 	end
-
 	local function updateItemHighlights()
 		local character = LocalPlayer.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -1706,14 +1581,12 @@ do
 			cleanupTick = tick() + 5
 		end
 	end
-
 	itemsFolder.ChildAdded:Connect(function()
 		if S.Config.ItemMansionESP then
 			task.wait(0.3)
 			updateItemHighlights()
 		end
 	end)
-
 	task.spawn(function()
 		while true do
 			if S.Config.ItemMansionESP then
@@ -1724,7 +1597,6 @@ do
 			end
 		end
 	end)
-
 	Tabs.ESP:CreateToggle({
 		Name = "ESP Jewelry",
 		CurrentValue = S.Config.ItemMansionESP,
@@ -1741,7 +1613,6 @@ do
 		end
 	})
 end
-
 do
 	local ChestFolder = workspace:WaitForChild("ChestFolder", 9e9)
 	local chestSettings = {
@@ -1751,7 +1622,6 @@ do
 		TextSize = 14
 	}
 	local chestESP = {}
-
 	local function getChestDisplayName(chest)
 		local prompt = chest:FindFirstChildWhichIsA("ProximityPrompt", true)
 		if prompt and prompt.ObjectText and prompt.ObjectText ~= "" then
@@ -1761,7 +1631,6 @@ do
 		name = name:gsub("_", " "):gsub("(%l)(%u)", "%1 %2")
 		return name
 	end
-
 	local function removeChestESP(chest)
 		local data = chestESP[chest]
 		if data then
@@ -1770,14 +1639,12 @@ do
 			chestESP[chest] = nil
 		end
 	end
-
 	local function createChestESP(chest)
 		if chestESP[chest] then return end
 		local primary = chest:WaitForChild("PrimaryPart", 3) or chest:FindFirstChildWhichIsA("BasePart", true)
 		local opened = chest:WaitForChild("Opened", 3)
 		if not primary or not opened then return end
 		local chestName = getChestDisplayName(chest)
-
 		local billboard = Instance.new("BillboardGui")
 		billboard.Name = "RedroseChestESP"
 		billboard.AlwaysOnTop = true
@@ -1785,7 +1652,6 @@ do
 		billboard.StudsOffset = Vector3.new(0, 2, 0)
 		billboard.MaxDistance = chestSettings.MaxDistance
 		billboard.Enabled = S.Config.ChestESP
-
 		local label = Instance.new("TextLabel")
 		label.Parent = billboard
 		label.Size = UDim2.new(1, 0, 1, 0)
@@ -1797,7 +1663,6 @@ do
 		label.TextStrokeTransparency = 0
 		label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 		label.Text = string.format("<b>%s</b>", chestName)
-
 		local highlight = Instance.new("Highlight")
 		highlight.Name = "RedroseChestChams"
 		highlight.FillColor = chestSettings.Color
@@ -1806,12 +1671,10 @@ do
 		highlight.OutlineTransparency = 0.2
 		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 		highlight.Enabled = S.Config.ChestESP
-
 		pcall(function()
 			billboard.Parent = primary
 			highlight.Parent = chest
 		end)
-
 		chestESP[chest] = {
 			Gui = billboard,
 			Label = label,
@@ -1821,18 +1684,15 @@ do
 			Name = chestName
 		}
 	end
-
 	for _, chest in ipairs(ChestFolder:GetChildren()) do
 		task.spawn(createChestESP, chest)
 	end
-
 	ChestFolder.ChildAdded:Connect(function(chest)
 		task.spawn(function()
 			task.wait(0.5)
 			createChestESP(chest)
 		end)
 	end)
-
 	task.spawn(function()
 		while true do
 			if S.Config.ChestESP then
@@ -1867,7 +1727,6 @@ do
 			end
 		end
 	end)
-
 	Tabs.ESP:CreateToggle({
 		Name = "ESP Chest",
 		CurrentValue = S.Config.ChestESP,
@@ -1886,11 +1745,9 @@ do
 		end
 	})
 end
-
 do
 	local folder = workspace:WaitForChild("Items"):WaitForChild("InventoryBags")
 	local activeBags = {}
-
 	local function removeBagESP(item)
 		local data = activeBags[item]
 		if data then
@@ -1899,7 +1756,6 @@ do
 			activeBags[item] = nil
 		end
 	end
-
 	local function setupESP(item)
 		if not (item:IsA("Model") or item:IsA("BasePart")) then return end
 		if activeBags[item] then return end
@@ -1911,7 +1767,6 @@ do
 		local part = item:IsA("Model") and item.PrimaryPart or item
 		if not part then part = item:FindFirstChildWhichIsA("BasePart") end
 		if not part then return end
-
 		local highlight = Instance.new("Highlight")
 		highlight.Name = "RedroseBagHighlight"
 		highlight.FillColor = Color3.fromRGB(255, 255, 255)
@@ -1922,7 +1777,6 @@ do
 		highlight.Adornee = item
 		highlight.Enabled = S.Config.BagsESP
 		highlight.Parent = item
-
 		local billboard = Instance.new("BillboardGui")
 		billboard.Name = "RedroseBagsESP"
 		billboard.Size = UDim2.new(0, 200, 0, 30)
@@ -1931,7 +1785,6 @@ do
 		billboard.MaxDistance = math.huge
 		billboard.Enabled = S.Config.BagsESP
 		billboard.Parent = part
-
 		local text = Instance.new("TextLabel")
 		text.Name = "NameText"
 		text.Size = UDim2.new(1, 0, 1, 0)
@@ -1944,7 +1797,6 @@ do
 		text.RichText = true
 		text.Text = "Bags\n<font size='11' color='#cccccc'>[0 m]</font>"
 		text.Parent = billboard
-
 		activeBags[item] = {
 			part = part,
 			text = text,
@@ -1952,15 +1804,12 @@ do
 			highlight = highlight
 		}
 	end
-
 	for _, item in ipairs(folder:GetChildren()) do
 		setupESP(item)
 	end
-
 	folder.ChildAdded:Connect(function(item)
 		setupESP(item)
 	end)
-
 	task.spawn(function()
 		while true do
 			if S.Config.BagsESP then
@@ -1984,7 +1833,6 @@ do
 			end
 		end
 	end)
-
 	Tabs.ESP:CreateToggle({
 		Name = "ESP Bags",
 		CurrentValue = S.Config.BagsESP,
@@ -1998,10 +1846,8 @@ do
 		end
 	})
 end
-
 -- ==================== PLAYER TAB ====================
 Tabs.Player:CreateSection("Lighting")
-
 Tabs.Player:CreateToggle({
 	Name = "No Fog",
 	CurrentValue = S.Config.NoFog,
@@ -2010,7 +1856,6 @@ Tabs.Player:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Player:CreateToggle({
 	Name = "Full Bright",
 	CurrentValue = S.Config.FullBright,
@@ -2019,9 +1864,7 @@ Tabs.Player:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Player:CreateSection("Movement")
-
 Tabs.Player:CreateToggle({
 	Name = "No Jump Cooldown",
 	CurrentValue = S.Config.NoJumpCooldownEnabled,
@@ -2030,7 +1873,6 @@ Tabs.Player:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Player:CreateSlider({
 	Name = "Jump Power",
 	Range = {50, 200},
@@ -2042,7 +1884,6 @@ Tabs.Player:CreateSlider({
 		SaveConfig()
 	end
 })
-
 Tabs.Player:CreateToggle({
 	Name = "Speed",
 	CurrentValue = S.Config.LoopSpeedEnabled,
@@ -2058,7 +1899,6 @@ Tabs.Player:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Player:CreateSlider({
 	Name = "Walk Speed",
 	Range = {16, 250},
@@ -2070,7 +1910,6 @@ Tabs.Player:CreateSlider({
 		SaveConfig()
 	end
 })
-
 Tabs.Player:CreateToggle({
 	Name = "Noclip",
 	CurrentValue = S.Config.NoclipEnabled,
@@ -2079,7 +1918,6 @@ Tabs.Player:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Player:CreateToggle({
 	Name = "Anti Fall Damage",
 	CurrentValue = S.Config.AntiFallDame,
@@ -2088,10 +1926,8 @@ Tabs.Player:CreateToggle({
 		SaveConfig()
 	end
 })
-
 -- ==================== HORSE TAB ====================
 Tabs.Horse:CreateSection("Horse Config")
-
 Tabs.Horse:CreateToggle({
 	Name = "Horse Speed",
 	CurrentValue = S.Config.HorseHackEnabled,
@@ -2100,7 +1936,6 @@ Tabs.Horse:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Horse:CreateSlider({
 	Name = "Speed Horse",
 	Range = {40, 90},
@@ -2112,7 +1947,6 @@ Tabs.Horse:CreateSlider({
 		SaveConfig()
 	end
 })
-
 Tabs.Horse:CreateSlider({
 	Name = "Turn Sensitivity",
 	Range = {0.01, 1.00},
@@ -2124,10 +1958,8 @@ Tabs.Horse:CreateSlider({
 		SaveConfig()
 	end
 })
-
 -- ==================== MISC TAB ====================
 Tabs.Westbound:CreateSection("Rob & Interactions")
-
 local AuraRobEnabled = S.Config.AuraRobEnabled
 Tabs.Westbound:CreateToggle({
 	Name = "Aura Rob",
@@ -2178,9 +2010,7 @@ Tabs.Westbound:CreateToggle({
 		end
 	end
 })
-
 Tabs.Westbound:CreateSection("Misc")
-
 local iiHookedTables = {}
 local function applyInstantInteractHook()
 	for _, val in pairs(getgc(true)) do
@@ -2199,7 +2029,6 @@ local function applyInstantInteractHook()
 		end
 	end
 end
-
 LocalPlayer.CharacterAdded:Connect(function()
 	task.wait(1)
 	table.clear(iiHookedTables)
@@ -2207,7 +2036,6 @@ LocalPlayer.CharacterAdded:Connect(function()
 		applyInstantInteractHook()
 	end
 end)
-
 Tabs.Westbound:CreateToggle({
 	Name = "Instant Interact",
 	CurrentValue = S.Config.InstantInteract,
@@ -2217,10 +2045,8 @@ Tabs.Westbound:CreateToggle({
 		if v then applyInstantInteractHook() end
 	end
 })
-
 local FastHealEnabled = S.Config.FastHealEnabled
 local fastHealConnection
-
 Tabs.Westbound:CreateToggle({
 	Name = "Fast Heal",
 	CurrentValue = S.Config.FastHealEnabled,
@@ -2232,7 +2058,6 @@ Tabs.Westbound:CreateToggle({
 			fastHealConnection:Disconnect()
 			fastHealConnection = nil
 		end
-
 		local function updatePotions(state)
 			local bp = LocalPlayer:FindFirstChild("Backpack")
 			if bp then
@@ -2251,7 +2076,6 @@ Tabs.Westbound:CreateToggle({
 				end
 			end
 		end
-
 		if v then
 			task.spawn(function()
 				while FastHealEnabled do
@@ -2259,7 +2083,6 @@ Tabs.Westbound:CreateToggle({
 					updatePotions(true)
 				end
 			end)
-
 			local canDrink = true
 			fastHealConnection = UserInputService.InputBegan:Connect(function(input, gameProcessed)
 				if gameProcessed then return end
@@ -2299,7 +2122,6 @@ Tabs.Westbound:CreateToggle({
 		end
 	end
 })
-
 local AutoBreakLassoEnabled = S.Config.AutoBreakLasso
 Tabs.Westbound:CreateToggle({
 	Name = "Auto Break Lasso",
@@ -2337,7 +2159,6 @@ Tabs.Westbound:CreateToggle({
 		end
 	end
 })
-
 Tabs.Westbound:CreateToggle({
 	Name = "Lasso Troll Civilians",
 	CurrentValue = S.Config.LassoTrollCivilians,
@@ -2347,14 +2168,11 @@ Tabs.Westbound:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Westbound:CreateSection("Auto Collect")
-
 Tabs.Westbound:CreateParagraph({
 	Title = "Info",
 	Content = "Auto Collect Bag, Jewelry, Skin Animals, Open Chest, Auto Sell"
 })
-
 local AutoCollectEnabled = S.Config.AutoCollectEnabled
 Tabs.Westbound:CreateToggle({
 	Name = "Auto Collect",
@@ -2364,7 +2182,6 @@ Tabs.Westbound:CreateToggle({
 		S.Config.AutoCollectEnabled = v
 		SaveConfig()
 		if not v then return end
-
 		task.spawn(function()
 			local invEvent = ReplicatedStorage:WaitForChild("GeneralEvents", 9e9):WaitForChild("Inventory", 9e9)
 			while AutoCollectEnabled do
@@ -2382,7 +2199,6 @@ Tabs.Westbound:CreateToggle({
 				task.wait(0.25)
 			end
 		end)
-
 		task.spawn(function()
 			local pickupEvent = ReplicatedStorage:WaitForChild("GeneralEvents", 9e9):WaitForChild("PickUpItem", 9e9)
 			while AutoCollectEnabled do
@@ -2404,7 +2220,6 @@ Tabs.Westbound:CreateToggle({
 				task.wait(0.2)
 			end
 		end)
-
 		task.spawn(function()
 			local skinEvent = ReplicatedStorage:WaitForChild("GeneralEvents", 9e9):WaitForChild("SkinAnimal", 9e9)
 			while AutoCollectEnabled do
@@ -2423,7 +2238,6 @@ Tabs.Westbound:CreateToggle({
 				task.wait(0.2)
 			end
 		end)
-
 		task.spawn(function()
 			local RobEvent = ReplicatedStorage:WaitForChild("GeneralEvents", 9e9):WaitForChild("Rob", 9e9)
 			while AutoCollectEnabled do
@@ -2451,7 +2265,6 @@ Tabs.Westbound:CreateToggle({
 				task.wait(0.2)
 			end
 		end)
-
 		task.spawn(function()
 			local invEvent = ReplicatedStorage:WaitForChild("GeneralEvents", 9e9):WaitForChild("Inventory", 9e9)
 			while AutoCollectEnabled do
@@ -2463,7 +2276,6 @@ Tabs.Westbound:CreateToggle({
 		end)
 	end
 })
-
 local AutoHealEnabled = S.Config.AutoHealEnabled
 local function runAutoHeal()
 	task.spawn(function()
@@ -2523,13 +2335,10 @@ local function runAutoHeal()
 		end
 	end)
 end
-
 if AutoHealEnabled then
 	runAutoHeal()
 end
-
 Tabs.Westbound:CreateSection("Auto Heal")
-
 Tabs.Westbound:CreateToggle({
 	Name = "Auto Heal",
 	CurrentValue = S.Config.AutoHealEnabled,
@@ -2540,7 +2349,6 @@ Tabs.Westbound:CreateToggle({
 		if v then runAutoHeal() end
 	end
 })
-
 Tabs.Westbound:CreateSlider({
 	Name = "HP %",
 	Range = {10, 95},
@@ -2552,10 +2360,8 @@ Tabs.Westbound:CreateSlider({
 		SaveConfig()
 	end
 })
-
 -- ==================== SETTINGS TAB ====================
 Tabs.Settings:CreateSection("Keybinds")
-
 Tabs.Settings:CreateKeybind({
 	Name = "Minimize UI Keybind",
 	CurrentKeybind = S.Config.MinimizeKey or "LeftControl",
@@ -2564,7 +2370,6 @@ Tabs.Settings:CreateKeybind({
 		toggleUI()
 	end
 })
-
 local _saveDebounce = nil
 local function SaveConfigDebounced()
 	if _saveDebounce then task.cancel(_saveDebounce) end
@@ -2573,9 +2378,7 @@ local function SaveConfigDebounced()
 		SaveConfig()
 	end)
 end
-
 Tabs.Settings:CreateSection("Float Buttons")
-
 local isFirstLoadAura = true
 Tabs.Settings:CreateToggle({
 	Name = "Show Float Aura Rob",
@@ -2591,7 +2394,6 @@ Tabs.Settings:CreateToggle({
 		SaveConfig()
 	end
 })
-
 local isFirstLoadAimNPC = true
 Tabs.Settings:CreateToggle({
 	Name = "Show Float Aim Animals",
@@ -2607,7 +2409,6 @@ Tabs.Settings:CreateToggle({
 		SaveConfig()
 	end
 })
-
 Tabs.Settings:CreateSlider({
 	Name = "Float Size",
 	Range = {30, 120},
@@ -2621,10 +2422,8 @@ Tabs.Settings:CreateSlider({
 		SaveConfigDebounced()
 	end
 })
-
 local fpsBoostConn = nil
 Tabs.Settings:CreateSection("Performance")
-
 Tabs.Settings:CreateButton({
 	Name = "FPS Boost",
 	Callback = function()
@@ -2674,16 +2473,13 @@ Tabs.Settings:CreateButton({
 		})
 	end
 })
-
 local function getDynamiteTarget()
 	local cam = workspace.CurrentCamera
 	local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 	if not root then return nil end
-
 	local ray = Ray.new(cam.CFrame.Position, cam.CFrame.LookVector * 1000)
 	local hit = workspace:FindPartOnRayWithIgnoreList(ray, { LocalPlayer.Character, workspace.CurrentCamera })
 	local targetPlr = nil
-
 	if hit and hit.Parent and hit.Parent:FindFirstChild("Humanoid") then
 		local p = Players:GetPlayerFromCharacter(hit.Parent)
 		if p and p ~= LocalPlayer and p.Team and p.Team.Name ~= "Civilians" then
@@ -2692,7 +2488,6 @@ local function getDynamiteTarget()
 			end
 		end
 	end
-
 	if not targetPlr then
 		local closestDist = math.huge
 		for _, plr in pairs(Players:GetPlayers()) do
@@ -2711,7 +2506,6 @@ local function getDynamiteTarget()
 			end
 		end
 	end
-
 	if not targetPlr then
 		local closestMag = math.huge
 		for _, plr in pairs(Players:GetPlayers()) do
@@ -2726,10 +2520,8 @@ local function getDynamiteTarget()
 			end
 		end
 	end
-
 	return targetPlr
 end
-
 workspace.ChildAdded:Connect(function(v)
 	if v.Name == "DynamitePart" then
 		task.wait()
@@ -2738,17 +2530,14 @@ workspace.ChildAdded:Connect(function(v)
 		if not target then return end
 		local hrp = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
 		if not hrp then return end
-
 		v.CanCollide = false
 		local bv = Instance.new("BodyVelocity")
 		bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 		bv.Parent = v
-
 		local bg = Instance.new("BodyGyro")
 		bg.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
 		bg.P = 999999
 		bg.Parent = v
-
 		local conn
 		conn = RunService.Heartbeat:Connect(function()
 			if not S.Config.DynamiteTargetEnabled then
@@ -2768,13 +2557,11 @@ workspace.ChildAdded:Connect(function(v)
 				if conn then conn:Disconnect() end
 			end
 		end)
-
 		v.AncestryChanged:Connect(function(_, parent)
 			if not parent and conn then
 				conn:Disconnect()
 			end
 		end)
-
 		task.delay(10, function()
 			if conn and conn.Connected then
 				conn:Disconnect()
