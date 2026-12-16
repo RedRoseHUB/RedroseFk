@@ -1,4 +1,18 @@
--- Redrosehub | Find The Anomaly
+-- Redrosehub | Find The Anomaly (Updated)
+
+local CHANGELOG = {
+	{"2026-12-11", "New: Research logger (Extras > General, off by default). Records what passengers do into a local folder so missed tells can be found. Resumes after teleports and saves each session automatically. Nothing is uploaded."},
+	{"2026-12-11", "Fix: switching Auto shoot on while auto farm runs no longer stops the farm from shooting (it fell back to scan-only)."},
+	{"2026-12-11", "New certain tells: Out of Body (the soul copy rising out of a passenger), bones cracking, whispering (The Murmur), glitch sounds and a second face. Hitchhiker: shoots the body the parasite just landed in, right away. Dead Stop: mashes to get up and marks the passenger running at you. The Runner: spotted and shot (or backed away from) anywhere, even between wagons. Tell names now match the game's own anomaly names."},
+	{"2026-12-09", "Extras: automatic reconnect after connection loss or timeout, with saved settings and five delayed retries."},
+	{"2026-12-08", "A limb that turns invisible is now a certain (red) tell: in every logged case it was the anomaly. Helps most in the Flashlight event."},
+	{"2026-12-08", "Hears more events (Run, Chase and others the game announces separately) and stops learned flags firing on everyone during events. No longer learns from the passenger that lunges at you after a loss, and that lunge no longer counts as Seat Thief."},
+	{"2026-12-08", "Fixed: motion tells (twitching, pose changes, head snaps, Sudden Stare, Leg Swap) had stopped working since the last update. Parasite event no longer makes the hub certain about the wrong passenger, and Out of Body / Long Reach are no longer certain during dark events."},
+	{"2026-12-08", "Leg Swap rewritten: it now watches which leg is crossed on top and turns red when it switches sides. The old check flagged normal passengers, so it's only a hint now."},
+	{"2026-12-08", "Back of the Head is detected now: the eyes sit on a separate part the hub never checked. Now certain (red)."},
+	{"2026-12-08", "Updates and the trained data now always arrive: reloading after a teleport no longer picks up an older cached copy of the hub."},
+	{"2026-12-08", "Fixed motion tells flagging everyone when a wagon starts or the whole train moves. Cleared passengers lose their red label. Avatar images are anonymised the moment they're seen. Importing the same trained file twice no longer doubles it. Auto farm also handles the Ambush fight."},
+}
 
 local function set3d(on)
 	local RunS3 = game:GetService("RunService")
@@ -86,7 +100,7 @@ local function loop(dt, f)
 end
 
 local S = {
-	Detect = true, ESP = true, Trust = true, TellNotify = true, Learn = true,
+	Detect = true, ESP = true, Trust = true, TellNotify = true, Learn = true, Logger = false,
 	AutoScan = false, ScanUnknown = false,
 	AutoShoot = false, ShootMode = "Scan confirms", ShootDelay = 2, HoldNoShoot = true,
 	NextWagon = false, AutoBrake = false, AutoScavenge = false, AutoCards = false,
@@ -174,14 +188,14 @@ do
 		end
 	end)
 	conn(UIS.InputChanged, function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
 			local delta = input.Position - dragStart
 			if delta.Magnitude > 5 then moved = true end
 			btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
 	end)
 	conn(UIS.InputEnded, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 			dragging = false
 		end
 	end)
@@ -254,13 +268,18 @@ local function HubBody()
 	local MONSTERS = {Chaser = true, Crawler = true}
 	local SURE = {
 		FollowerUp = "Waiting to lunge (The Ambush)",
-		SipForever = "Drinks without stopping (Endless Sip)",
-		CupFlip = "Cup turns upside down",
-		NoReflection = "No reflection in the window",
+		SipForever = "Drinks without stopping (Bottomless Cup)",
+		CupFlip = "Cup held upside down (Upside Cup)",
+		NoReflection = "No reflection in the window (No Reflection)",
 		ReflectAnim = "Reflection moves differently",
-		ReflectLook = "Reflection turns to look at you",
-		ReflectFace = "Reflection has another face",
+		ReflectLook = "Reflection turns to look at you (Watching Glass)",
+		ReflectFace = "A face in the window that isn't theirs (Glass Face)",
 		NoFaceMirror = "Reflection shows a face on the back of the head (Back of the Head)",
+	}
+	local SURE_SND = {
+		BoneCrack = "Bones crack",
+		Whisper = "Whispers when nobody is talking (The Murmur)",
+		GlitchStinger = "Makes a glitch sound",
 	}
 	local FROZEN = {Frozen = true, Mannequins = true}
 	local NOTICES = {
@@ -772,6 +791,10 @@ local function HubBody()
 				if not s.dead and run.event == "Off" then
 					s.snd[snd.Name] = true
 					s.tok["snd:" .. snd.Name] = true
+					if SURE_SND[snd.Name] and not s.hit then
+						s.sure = s.sure or SURE_SND[snd.Name]
+						bump(m, "sndsure", 5, SURE_SND[snd.Name])
+					end
 				end
 			end)
 			if snd.IsPlaying and run.event == "Off" then s.snd[snd.Name] = true end
@@ -791,8 +814,8 @@ local function HubBody()
 				end
 			end
 			if (dup >= 2 or see >= 3) and run.event == "Off" then
-				s.sure = s.sure or "Soul copies leave the body (Out of Body)"
-				bump(m, "ghostcopies", 5, "Soul copies leave the body (Out of Body)")
+				s.sure = s.sure or "See-through copies on the body"
+				bump(m, "ghostcopies", 5, "See-through copies on the body")
 			end
 		end
 		task.delay(1.5, ghostScan)
@@ -919,7 +942,10 @@ local function HubBody()
 		return t, best
 	end
 
+	local PARA_TXT = "The Hitchhiker is in this body right now"
 	local function rank(s)
+		local p = run.parasite
+		if p and os.clock() - p.land < 10 then return s.sure == PARA_TXT and 100 or 0 end
 		if s.confirmed or s.sure or s.monster then return 100 end
 		local c = learnConf()
 		return staticScore(s) * (1 - 0.6 * c) + (s.L or 0) * 2 * c
@@ -944,6 +970,34 @@ local function HubBody()
 		return best, bs
 	end
 	H.sus = sus
+
+	-- Out of Body (SoulLeak)
+	loop(0.25, function()
+		if not S.Detect or run.event ~= "Off" then return end
+		local runs = workspace:FindFirstChild("Runs")
+		if not runs then return end
+		for _, r in ipairs(runs:GetChildren()) do
+			for _, w in ipairs(r:GetChildren()) do
+				for _, c in ipairs(w:GetChildren()) do
+					local hd = c:IsA("Model") and c.Name ~= "Passengers" and not MONSTERS[c.Name] and c:FindFirstChild("Head")
+					if hd and hd:IsA("BasePart") and hd.Transparency > 0.05 and hd.Transparency < 1 then
+						local best, bd = nil, 3
+						for m, st in pairs(sus) do
+							local h = m.Parent and not st.dead and m:FindFirstChild("Head")
+							if h then
+								local d = (h.Position - hd.Position).Magnitude
+								if d < bd then best, bd = m, d end
+							end
+						end
+						if best then
+							sus[best].sure = sus[best].sure or "Something rises out of them (Out of Body)"
+							bump(best, "soulleak", 5, "Something rises out of them (Out of Body)")
+						end
+					end
+				end
+			end
+		end
+	end)
 
 	loop(0.2, function()
 		if not S.Detect then return end
@@ -1003,8 +1057,8 @@ local function HubBody()
 						if name == "Lunge" and ((run.lostAt and os.clock() - run.lostAt < 12) or A("Down")) then
 							-- sengaja dinonaktifkan agar tidak merusak data latihan
 						elseif name == "Stand" and run.event == "Off" and A("Phase") == "Watching" then
-							s.sure = s.sure or "Stands up (outside an event)"
-							bump(m, "aStand", 5, "Stands up (outside an event)")
+							s.sure = s.sure or "Stands up when nobody should"
+							bump(m, "aStand", 5, "Stands up when nobody should")
 						elseif name then
 							bump(m, "a" .. name, (name == "Stand" and run.event == "Off") and 3 or ACT_PTS[name] or 3, "Tell: " .. name)
 						elseif FROZEN[run.event] and os.clock() - s.t0 > 2 and tr.IsPlaying and tr.Speed > 0 then
@@ -1041,6 +1095,10 @@ local function HubBody()
 				end
 				if hrp then
 					s.p0 = not flip and (s.p0 or hrp.Position) or nil
+					if s.p0 and (run.event == "Red" or run.event == "Brake") and ((hrp.Position - s.p0) * Vector3.new(1, 0, 1)).Magnitude > 4 and not s.dead then
+						s.sure = s.sure or "Runs at you (Dead Stop)"
+						bump(m, "deadstop", 5, s.sure)
+					end
 					if s.p0 and (hrp.Position - s.p0).Magnitude > 2 and not (run.lostAt or A("Down")) then
 						bump(m, "moved", 3, "Moved seats (Seat Thief)")
 					end
@@ -1048,15 +1106,20 @@ local function HubBody()
 				for _, n in ipairs({"Head", "UpperTorso", "LowerTorso"}) do
 					local bp = m:FindFirstChild(n)
 					if bp and bp:IsA("BasePart") and bp.Transparency > 0.25 and bp.Transparency < 1 then
-						bump(m, "seethru", 3, "See-through (See-Through)")
+						bump(m, "seethru", 3, "Body is see-through (See-Through)")
 					end
 				end
 				if ut and hd and ut:IsA("BasePart") and not ut.CastShadow and not hd.CastShadow then
 					bump(m, "shadow", 3, "Casts no shadow")
 				end
-				local ghost, nparts = 0, 0
+				local ghost, nparts, faces = 0, 0, 0
 				for _, d in ipairs(m:GetDescendants()) do
 					if d:IsA("BasePart") then nparts = nparts + 1 end
+					if d:IsA("Decal") and d.Name == "FaceLines" then faces = faces + 1 end
+					if d.Name == "AfterglowShell" and not s.dead then
+						s.sure = s.sure or "Glowing shell around the body (Afterglow)"
+						bump(m, "afterglow", 5, "Glowing shell around the body (Afterglow)")
+					end
 					if d:IsA("BasePart") and d.Transparency > 0.2 and d.Transparency < 0.95 then
 						ghost = ghost + 1
 					elseif d:IsA("Decal") and d.Name:find("BackFace", 1, true) and not s.dead then
@@ -1070,7 +1133,7 @@ local function HubBody()
 							s.sure = s.sure or "Face on the back of the head (Back of the Head)"
 							bump(m, "backface", 5, "Face on the back of the head (Back of the Head)")
 						else
-							bump(m, "backface", 3, "Face on the side of the head")
+							bump(m, "backface", 3, "Face slides off the front of the head (Wandering Face)")
 						end
 					elseif d:IsA("SurfaceGui") and hd and d.Parent and d.Parent:IsA("BasePart") and (d.Parent.Name == "Screen" or d.Parent:GetFullName():find("Phone")) and d.Parent.CFrame:VectorToWorldSpace(Vector3.FromNormalId(d.Face)):Dot((hd.Position - d.Parent.Position).Unit) < -0.3 then
 						bump(m, "screen", 4, "Phone held backwards (Wrong Screen)")
@@ -1083,7 +1146,7 @@ local function HubBody()
 					elseif d:IsA("ImageLabel") and d:FindFirstAncestorOfClass("SurfaceGui") then
 						s.tok[anonTok("img:" .. d.Image)] = true
 						if d.Image:find("AvatarHeadShot", 1, true) and tonumber(d.Image:match("[?&]id=(%d+)")) == LP.UserId and not s.dead then
-							s.sure = "Phone shows your own face"
+							s.sure = "Phone shows your own face (Caller ID)"
 							bump(m, "myface", 5, s.sure)
 						end
 					elseif d:IsA("ViewportFrame") and d:FindFirstAncestorOfClass("SurfaceGui") then
@@ -1100,12 +1163,16 @@ local function HubBody()
 						BL.obs(s, "c1pos:" .. d.Name, d.C1.Position.Magnitude)
 					end
 				end
-				if ghost >= 3 then bump(m, "ghost", 4, "Ghostly copy of itself (Out of Body)") end
+				if ghost >= 3 then bump(m, "ghost", 4, "Body is see-through (See-Through)") end
+				if faces >= 2 and not s.dead and run.event == "Off" then
+					s.sure = s.sure or "A second face appears"
+					bump(m, "face2", 5, "A second face appears")
+				end
 				BL.obs(s, "nparts", nparts)
 				if s.idle == "PhoneCall" then
 					local spk, body = m:FindFirstChild("Phone_Speaker", true), m:FindFirstChild("Phone_Body", true)
 					if spk and body and not flip and spk.Position.Y < body.Position.Y - 0.15 then
-						bump(m, "upside", 3, "Phone upside down (Wrong Way Up)")
+						bump(m, "upside", 3, "Phone held upside down (Wrong Way Up)")
 					end
 				end
 				if lpc then
@@ -1346,11 +1413,11 @@ local function HubBody()
 						for _, c in ipairs(list) do
 							for _, k in ipairs(c:GetChildren()) do
 								if not m:FindFirstChild(k.Name) then
-									bump(m, "reflextra", 4, "Something extra in its reflection (Watching Glass)")
+									bump(m, "reflextra", 4, "An extra face in the window (Glass Face)")
 									report(k, "reflection extra")
 								end
 							end
-							if faces(c) ~= f0 then bump(m, "reflface", 4, "Reflection's face is wrong (Back of the Head)") end
+							if faces(c) ~= f0 then bump(m, "reflface", 4, "Reflection shows the wrong face (Back of the Head)") end
 							local sh = shape(c)
 							if sh and sh0 then
 								for n, d in pairs(sh0) do
@@ -1511,7 +1578,7 @@ local function HubBody()
 	----------------------------------------------------------------- shooting
 	local SHOOT_MIN = {["Scan confirms"] = 100, ["Strong tell"] = 3, ["Any tell"] = 2}
 	local function shootMin()
-		if S.AutoShoot or not S.Farm then return SHOOT_MIN[S.ShootMode] or 100 end
+		if not S.Farm then return SHOOT_MIN[S.ShootMode] or 100 end
 		local t = A("TimeLeft", 99)
 		if t <= 6 then return 0 end
 		if t <= 15 then return 0.5 end
@@ -1533,6 +1600,55 @@ local function HubBody()
 		end
 	end
 
+	-- The Runner (Chaser) anywhere under workspace.Runs
+	local CHASERS = setmetatable({}, {__mode = "k"})
+	do
+		local runs = workspace:FindFirstChild("Runs")
+		if runs then
+			for _, d in ipairs(runs:GetDescendants()) do
+				if d.Name == "Chaser" and d:IsA("Model") then CHASERS[d] = true end
+			end
+			conn(runs.DescendantAdded, function(d)
+				if d.Name == "Chaser" and d:IsA("Model") then CHASERS[d] = true end
+			end)
+		end
+	end
+
+	local function liveChaser()
+		local r = root()
+		if not r then return end
+		local best, bd
+		for c in pairs(CHASERS) do
+			local h = c.Parent and c:GetAttribute("Idle") ~= "Dead" and c:FindFirstChild("HumanoidRootPart")
+			if h then
+				local d = (h.Position - r.Position).Magnitude
+				if not bd or d < bd then best, bd = c, d end
+			elseif not c.Parent then
+				CHASERS[c] = nil
+			end
+		end
+		return best
+	end
+
+	loop(0.1, function()
+		if not (on("AutoShoot") and inRun()) or A("Reloading") or A("BrakeCam") or A("FightCam") then return end
+		local ch = liveChaser()
+		if not ch then return end
+		local o, d = clearShot(ch)
+		if o then
+			if os.clock() - run.shotAt >= 0.6 then
+				run.shotAt = os.clock()
+				fire("Fire", o, d)
+			end
+			return
+		end
+		local p, r = ch:FindFirstChild("HumanoidRootPart"), root()
+		if p and r then
+			local away = (r.Position - p.Position) * Vector3.new(1, 0, 1)
+			if away.Magnitude > 0.1 then moveTo(r.Position + away.Unit * 14) end
+		end
+	end)
+
 	loop(0.15, function()
 		if not (on("AutoShoot") and watching()) or A("Reloading") or A("ScannerOut") or run.scanning or A("BrakeCam") or A("FightCam") then return end
 		if S.HoldNoShoot and run.event == "NoShoot" then return end
@@ -1551,6 +1667,7 @@ local function HubBody()
 			end
 			return
 		end
+		if run.parasite and not (sus[m] and sus[m].sure == PARA_TXT) then return end
 		run.shotAt = os.clock()
 		fire("Fire", o, d)
 	end)
@@ -1573,6 +1690,44 @@ local function HubBody()
 				run.event = tostring(e or "Off")
 				run.eventAt = os.clock()
 				if NOTICES[run.event] then notify("Event · " .. run.event, NOTICES[run.event], 4) end
+			end)
+		end
+	end
+
+	-- Hitchhiker (Parasite event)
+	do
+		local r = Remotes:FindFirstChild("Parasite")
+		if r then
+			local function owner(part)
+				local x = typeof(part) == "Instance" and part or nil
+				while x and not sus[x] do x = x.Parent end
+				return x
+			end
+			conn(r.OnClientEvent, function(kind, from, to, _, secs)
+				if kind == "Hop" then
+					run.parasite = {from = owner(from), to = owner(to), land = os.clock() + (tonumber(secs) or 0.8)}
+				elseif kind == "Die" or kind == "Off" then
+					run.parasite = nil
+					for _, st in pairs(sus) do if st.sure == PARA_TXT then st.sure = nil end end
+				end
+			end)
+			loop(0.1, function()
+				local p = run.parasite
+				if p and os.clock() - p.land > 10 then
+					run.parasite = nil
+					for _, st in pairs(sus) do if st.sure == PARA_TXT then st.sure = nil end end
+					return
+				end
+				if not p then return end
+				local host = os.clock() >= p.land and p.to or nil
+				for m, st in pairs(sus) do
+					if m == host and not st.dead then
+						st.sure = PARA_TXT
+						st.why = PARA_TXT
+					elseif st.sure == PARA_TXT then
+						st.sure = nil
+					end
+				end
 			end)
 		end
 	end
@@ -1707,7 +1862,19 @@ local function HubBody()
 
 	conn(LP:GetAttributeChangedSignal("BrakeDown"), function()
 		if A("BrakeDown") ~= true or not on("AutoBrake") then return end
-		task.delay(2.4, function()
+		task.spawn(function()
+			local t0 = os.clock()
+			task.wait(2.2)
+			local vim = Instance.new("VirtualInputManager")
+			while H.alive and on("AutoBrake") and A("BrakeDown") == true and os.clock() - t0 < 6 do
+				if not H.paused then
+					local c = workspace.CurrentCamera.ViewportSize / 2
+					vim:SendMouseButtonEvent(c.X, c.Y, 0, true, game, 0)
+					task.wait(0.03)
+					vim:SendMouseButtonEvent(c.X, c.Y, 0, false, game, 0)
+				end
+				task.wait(0.05)
+			end
 			if on("AutoBrake") and A("BrakeDown") == true and not H.paused then fire("Brake", "Up") end
 		end)
 	end)
@@ -2444,6 +2611,11 @@ local function HubBody()
 		Callback = function(v) S.AntiAFK = v save() end,
 	})
 	TabExtras:CreateToggle({
+		Name = "Research logger",
+		CurrentValue = S.Logger,
+		Callback = function(v) S.Logger = v save() end,
+	})
+	TabExtras:CreateToggle({
 		Name = "Notifications",
 		CurrentValue = S.Notify,
 		Callback = function(v) S.Notify = v save() end,
@@ -2576,6 +2748,11 @@ local function HubBody()
 			end
 		end,
 	})
+
+	TabExtras:CreateSection("Changelog")
+	for _, e in ipairs(CHANGELOG) do
+		TabExtras:CreateParagraph({Title = e[1], Content = e[2]})
+	end
 
 	-- Extras backend
 	conn(LP.Idled, function()
@@ -2731,7 +2908,7 @@ local function HubBody()
 					end
 					if m:GetAttribute("Idle") == "LegsCrossed" and run.event == "Off" and not ((m:GetAttribute("GestureUntil") or 0) > workspace.DistributedGameTime) then
 						s.legHits = legMove > 25 and (s.legHits or 0) + 1 or 0
-						if s.legHits >= 3 then bump(m, "legpose", 3, "Legs change pose (Leg Swap?)") end
+						if s.legHits >= 3 then bump(m, "legpose", 3, "Legs change pose") end
 						local hrp, ll, rl = m:FindFirstChild("HumanoidRootPart"), m:FindFirstChild("LeftLowerLeg"), m:FindFirstChild("RightLowerLeg")
 						if hrp and ll and rl then
 							local dy = hrp.CFrame:PointToObjectSpace(ll.Position).Y - hrp.CFrame:PointToObjectSpace(rl.Position).Y
