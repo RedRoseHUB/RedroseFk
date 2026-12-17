@@ -1,0 +1,1398 @@
+-- redrosehub + Rayfield UI
+-- Click Kill (RootPart logic), Non-Enemy/Gamepass Filter, Simple Auto Attack/Punch,
+-- Draggable Mini Fly Toggle, Loop WalkSpeed & InfJump
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- =========================
+-- KONFIGURASI UTAMA
+-- =========================
+local Config = {
+	AutoFarm = false,
+	PositionMode = "Orbit", -- "Above", "Behind", "Orbit"
+	BossPriority = true,
+	OnlyBosses = false,
+	SelectedEnemy = "ALL",
+	Radius = 400,
+	Distance = 7,
+	HeightOffset = 6,
+	OrbitSpeed = 2.2,
+	AntiStuckTime = 3.5,
+	NoClipWhileFarming = true,
+
+	-- Click Kill (Manual single-target until dead)
+	ClickKill = false,
+	ClickKillPunch = true,
+
+	-- Combat (Simple Auto Attack / Punch)
+	AutoPunch = false,
+	PunchCooldown = 0.14,
+
+	-- Movement: Fly + Draggable Mini Toggle, Loop WalkSpeed & InfJump
+	FlyEnabled = false,
+	FlySpeed = 65,
+	FlyNoClip = true,
+	ShowMiniFlyToggle = true,
+
+	LoopWalkSpeed = false,
+	WalkSpeedValue = 28,
+
+	InfJump = false,
+
+	-- Auto Collect Jar
+	AutoCollectJar = false,
+	JarRadius = 80,
+	JarStepDelay = 0.25,
+}
+
+-- =========================
+-- FILTER NON-ENEMY / GAMEPASS
+-- =========================
+local BlockedKeywords = {
+	"gamepass", "pass", "boost", "xp", "damage", "cooldown", "nocooldown",
+	"shop", "store", "merchant", "vendor", "pedestal", "pad", "portal",
+	"teleporter", "chest", "crate", "reward", "daily", "playtime", "advent",
+	"jair", "jar", "private", "party", "rank", "ranked", "dummy", "targetdummy",
+	"statue", "sign", "board", "orb", "coin", "gem", "token", "key", "relic"
+}
+
+local function isBlockedNonEnemyName(name)
+	if type(name) ~= "string" or name == "" then return true end
+	local lower = string.lower(name)
+	for _, kw in ipairs(BlockedKeywords) do
+		if string.find(lower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isRealEnemyModel(model)
+	if not model or not model:IsA("Model") then return false end
+	if model == LocalPlayer.Character then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
+	if isBlockedNonEnemyName(model.Name) then return false end
+
+	local charId = model:GetAttribute("CharacterId")
+	if type(charId) == "string" and isBlockedNonEnemyName(charId) then
+		return false
+	end
+
+	-- Harus memiliki Humanoid dan RootPart yang valid
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not hum then return false end
+
+	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart") or model.PrimaryPart
+	if not root or not root:IsA("BasePart") then return false end
+
+	return true
+end
+
+-- =========================
+-- BACA DATA & REMOTE GAME (SAFE)
+-- =========================
+local BossNames = {}
+local BossNameSet = {}
+local EnemyCandidates = { "ALL" }
+local EnemyCandidateSet = { ["all"] = true }
+
+local CombatActionEvent = nil
+local AbilityDataMod = nil
+local BooksMod = nil
+
+local function registerEnemyName(name)
+	if type(name) ~= "string" or name == "" then return end
+	if isBlockedNonEnemyName(name) then return end
+	local lower = string.lower(name)
+	if not EnemyCandidateSet[lower] then
+		EnemyCandidateSet[lower] = true
+		table.insert(EnemyCandidates, name)
+	end
+end
+
+local function loadGameReferences()
+	pcall(function()
+		local remotes = ReplicatedStorage:FindFirstChild("RemoteEvents")
+		if remotes then
+			CombatActionEvent = remotes:FindFirstChild("CombatActionEvent")
+		end
+	end)
+
+	pcall(function()
+		local dataFolder = ReplicatedStorage:FindFirstChild("Data")
+		if dataFolder then
+			if dataFolder:FindFirstChild("AbilityData") then
+				AbilityDataMod = require(dataFolder.AbilityData)
+			end
+			if dataFolder:FindFirstChild("Books") then
+				BooksMod = require(dataFolder.Books)
+			end
+		end
+	end)
+end
+
+local function refreshEnemyLists()
+	table.clear(BossNames)
+	table.clear(BossNameSet)
+	table.clear(EnemyCandidates)
+	table.clear(EnemyCandidateSet)
+
+	EnemyCandidates[1] = "ALL"
+	EnemyCandidateSet["all"] = true
+
+	pcall(function()
+		local bossesMod = ReplicatedStorage:FindFirstChild("Data") and ReplicatedStorage.Data:FindFirstChild("Bosses")
+		if bossesMod and bossesMod:IsA("ModuleScript") then
+			local data = require(bossesMod)
+			if type(data) == "table" then
+				for k, v in pairs(data) do
+					if type(k) == "string" and type(v) == "table" and not isBlockedNonEnemyName(k) then
+						table.insert(BossNames, k)
+						BossNameSet[string.lower(k)] = k
+					end
+				end
+			end
+		end
+	end)
+
+	pcall(function()
+		if BooksMod and type(BooksMod.Enemies) == "table" then
+			for enemyKey, enemyCfg in pairs(BooksMod.Enemies) do
+				registerEnemyName(enemyKey)
+				if type(enemyCfg) == "table" then
+					registerEnemyName(enemyCfg.name)
+					registerEnemyName(enemyCfg.model)
+					registerEnemyName(enemyCfg.displayName)
+				end
+			end
+		end
+	end)
+
+	pcall(function()
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if isRealEnemyModel(obj) then
+				registerEnemyName(obj.Name)
+				local charId = obj:GetAttribute("CharacterId")
+				if type(charId) == "string" then
+					registerEnemyName(charId)
+				end
+			end
+		end
+	end)
+
+	for _, bName in ipairs(BossNames) do
+		registerEnemyName(bName)
+	end
+
+	local rest = {}
+	for i = 2, #EnemyCandidates do
+		table.insert(rest, EnemyCandidates[i])
+	end
+	table.sort(rest)
+
+	EnemyCandidates = { "ALL" }
+	for _, item in ipairs(rest) do
+		table.insert(EnemyCandidates, item)
+	end
+end
+
+loadGameReferences()
+refreshEnemyLists()
+
+-- =========================
+-- UTILITAS KARAKTER & ROOTPART
+-- =========================
+local currentTarget = nil
+local clickKillTarget = nil
+
+local function getCharacter()
+	return LocalPlayer.Character
+end
+
+local function getRoot()
+	local char = getCharacter()
+	if not char then return nil end
+	return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("RootPart") or char.PrimaryPart
+end
+
+local function getHumanoid()
+	local char = getCharacter()
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getEnemyRootPart(model)
+	if not model or not model:IsA("Model") then return nil end
+	local rp = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart") or model.PrimaryPart
+	if rp and rp:IsA("BasePart") then
+		return rp
+	end
+	return model:FindFirstChildWhichIsA("BasePart")
+end
+
+local function isAliveHumanoid(hum)
+	return hum and hum:IsA("Humanoid") and hum.Health > 0
+end
+
+local function isBossDeadAttribute(name)
+	if not name then return false end
+	return ReplicatedStorage:GetAttribute("BossDead_" .. name) == true
+end
+
+local function isBossModel(model)
+	local n = string.lower(model.Name)
+	if BossNameSet[n] then
+		return not isBossDeadAttribute(BossNameSet[n])
+	end
+	local attrId = model:GetAttribute("CharacterId")
+	if type(attrId) == "string" and BossNameSet[string.lower(attrId)] then
+		return not isBossDeadAttribute(BossNameSet[string.lower(attrId)])
+	end
+	return false
+end
+
+local function matchesSelectedEnemy(model)
+	if Config.SelectedEnemy == "ALL" then
+		return true
+	end
+	local sel = string.lower(Config.SelectedEnemy)
+	if string.lower(model.Name) == sel then
+		return true
+	end
+	local attrId = model:GetAttribute("CharacterId")
+	if type(attrId) == "string" and string.lower(attrId) == sel then
+		return true
+	end
+	return false
+end
+
+local function getInstancePosition(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.Position
+	elseif inst:IsA("Model") then
+		local rp = getEnemyRootPart(inst)
+		if rp then return rp.Position end
+		local ok, pivot = pcall(function() return inst:GetPivot() end)
+		return ok and pivot and pivot.Position or nil
+	end
+	return nil
+end
+
+local function getModelLookVector(model)
+	local part = getEnemyRootPart(model)
+	if part then
+		local lv = part.CFrame.LookVector
+		if lv.Magnitude > 0.01 then
+			return lv.Unit
+		end
+	end
+	return Vector3.new(0, 0, -1)
+end
+
+local function isModelAliveAndInWorld(model)
+	if not isRealEnemyModel(model) then return false end
+	if not model:IsDescendantOf(workspace) then return false end
+	if model:GetAttribute("Dead") == true then return false end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not isAliveHumanoid(hum) then return false end
+	if not getEnemyRootPart(model) then return false end
+	return true
+end
+
+local function isValidEnemyModel(model, originPos)
+	if not isModelAliveAndInWorld(model) then return false end
+	local rootPart = getEnemyRootPart(model)
+	if not rootPart then return false end
+
+	local dist = (rootPart.Position - originPos).Magnitude
+	if dist > Config.Radius then return false end
+
+	local boss = isBossModel(model)
+	if Config.OnlyBosses and not boss then
+		return false
+	end
+
+	if not boss and not matchesSelectedEnemy(model) then
+		return false
+	end
+
+	return true, dist, boss, rootPart.Position
+end
+
+local function findBestTarget()
+	local root = getRoot()
+	if not root then return nil end
+	local originPos = root.Position
+
+	local bestModel = nil
+	local bestScore = math.huge
+
+	local searchRoots = {}
+	for _, folderName in ipairs({ "Enemies", "Enemy", "Mobs", "Bosses" }) do
+		local f = workspace:FindFirstChild(folderName)
+		if f then table.insert(searchRoots, f) end
+	end
+	if #searchRoots == 0 then
+		table.insert(searchRoots, workspace)
+	end
+
+	local seen = {}
+	for _, container in ipairs(searchRoots) do
+		for _, desc in ipairs(container:GetDescendants()) do
+			if desc:IsA("Model") and not seen[desc] then
+				seen[desc] = true
+				local ok, dist, boss = isValidEnemyModel(desc, originPos)
+				if ok then
+					local score = dist - ((Config.BossPriority and boss) and (Config.Radius * 0.75) or 0)
+					if score < bestScore then
+						bestScore = score
+						bestModel = desc
+					end
+				end
+			end
+		end
+	end
+
+	return bestModel
+end
+
+-- =========================
+-- POSISI (ABOVE / BEHIND / ORBIT) & NOCLIP
+-- =========================
+local noclipConn = nil
+local function updateNoClip()
+	local wantNoClip = (Config.AutoFarm and Config.NoClipWhileFarming)
+		or (Config.ClickKill and clickKillTarget ~= nil and Config.NoClipWhileFarming)
+		or (Config.FlyEnabled and Config.FlyNoClip)
+
+	if wantNoClip and not noclipConn then
+		noclipConn = RunService.Stepped:Connect(function()
+			local char = getCharacter()
+			if not char then return end
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") and part.CanCollide then
+					part.CanCollide = false
+				end
+			end
+		end)
+	elseif not wantNoClip and noclipConn then
+		noclipConn:Disconnect()
+		noclipConn = nil
+	end
+end
+
+local function computeTargetCFrame(targetModel, targetPos)
+	local mode = Config.PositionMode
+	local desiredPos
+
+	if mode == "Above" then
+		desiredPos = targetPos + Vector3.new(0, math.max(2, Config.HeightOffset), 0)
+	elseif mode == "Behind" then
+		local look = getModelLookVector(targetModel)
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		if flatLook.Magnitude < 0.01 then
+			flatLook = Vector3.new(0, 0, -1)
+		else
+			flatLook = flatLook.Unit
+		end
+		desiredPos = targetPos - (flatLook * Config.Distance) + Vector3.new(0, Config.HeightOffset, 0)
+	else -- "Orbit"
+		local angle = os.clock() * Config.OrbitSpeed
+		desiredPos = targetPos + Vector3.new(
+			math.cos(angle) * Config.Distance,
+			Config.HeightOffset,
+			math.sin(angle) * Config.Distance
+		)
+	end
+
+	return CFrame.lookAt(desiredPos, targetPos)
+end
+
+local function moveToTarget(targetModel)
+	local root = getRoot()
+	local hum = getHumanoid()
+	if not root or not isAliveHumanoid(hum) then return end
+
+	local enemyRoot = getEnemyRootPart(targetModel)
+	if not enemyRoot then return end
+
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.CFrame = computeTargetCFrame(targetModel, enemyRoot.Position)
+end
+
+-- =========================
+-- MOBILE / ANALOG FLY & DRAGGABLE MINI TOGGLE
+-- =========================
+local flyVerticalInput = 0
+local flyBv = nil
+local flyBg = nil
+local syncMiniFlyVisual = nil
+
+local function clearFlyMovers()
+	if flyBv then
+		pcall(function() flyBv:Destroy() end)
+		flyBv = nil
+	end
+	if flyBg then
+		pcall(function() flyBg:Destroy() end)
+		flyBg = nil
+	end
+end
+
+local function ensureFlyMovers(root)
+	if not root then return end
+	if not flyBv or flyBv.Parent ~= root then
+		clearFlyMovers()
+		flyBv = Instance.new("BodyVelocity")
+		flyBv.Name = "MobileFlyVelocity"
+		flyBv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+		flyBv.Velocity = Vector3.zero
+		flyBv.Parent = root
+
+		flyBg = Instance.new("BodyGyro")
+		flyBg.Name = "MobileFlyGyro"
+		flyBg.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+		flyBg.P = 1e4
+		flyBg.D = 500
+		flyBg.CFrame = root.CFrame
+		flyBg.Parent = root
+	end
+end
+
+local function setFlyEnabled(enabled)
+	Config.FlyEnabled = enabled
+	if not enabled then
+		flyVerticalInput = 0
+		clearFlyMovers()
+		local hum = getHumanoid()
+		if hum and isAliveHumanoid(hum) then
+			pcall(function()
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
+		end
+	else
+		local hum = getHumanoid()
+		if hum and isAliveHumanoid(hum) then
+			pcall(function()
+				hum:ChangeState(Enum.HumanoidStateType.Physics)
+			end)
+		end
+	end
+	updateNoClip()
+	if syncMiniFlyVisual then
+		syncMiniFlyVisual()
+	end
+end
+
+local function stepMobileFly()
+	if not Config.FlyEnabled then return end
+	local root = getRoot()
+	local hum = getHumanoid()
+	if not root or not isAliveHumanoid(hum) then return end
+
+	ensureFlyMovers(root)
+	local cam = workspace.CurrentCamera
+	local camCF = cam and cam.CFrame or root.CFrame
+
+	local moveDir = hum.MoveDirection
+	local horizVel = Vector3.zero
+	if moveDir.Magnitude > 0.02 then
+		local camLookFlat = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+		local camRightFlat = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
+		if camLookFlat.Magnitude > 0.01 then camLookFlat = camLookFlat.Unit end
+		if camRightFlat.Magnitude > 0.01 then camRightFlat = camRightFlat.Unit end
+
+		local forwardAmt = math.clamp(moveDir:Dot(camLookFlat), -1, 1)
+		local rightAmt = math.clamp(moveDir:Dot(camRightFlat), -1, 1)
+		local worldMove = (camCF.LookVector * forwardAmt) + (camCF.RightVector * rightAmt)
+		if worldMove.Magnitude > 1 then
+			worldMove = worldMove.Unit
+		end
+		horizVel = worldMove * Config.FlySpeed
+	end
+
+	local vertVel = Vector3.new(0, flyVerticalInput * Config.FlySpeed * 0.8, 0)
+	flyBv.Velocity = horizVel + vertVel
+
+	local lookTargetPos = root.Position + (camCF.LookVector * 20)
+	flyBg.CFrame = CFrame.lookAt(root.Position, lookTargetPos)
+end
+
+local function createDraggableMiniFlyToggle()
+	local parentGui = LocalPlayer:FindFirstChild("PlayerGui")
+	if not parentGui then return end
+
+	local old = parentGui:FindFirstChild("MiniFlyToggleGui")
+	if old then old:Destroy() end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "MiniFlyToggleGui"
+	screenGui.ResetOnSpawn = false
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.Parent = parentGui
+
+	local btn = Instance.new("TextButton")
+	btn.Name = "MiniFlyButton"
+	btn.Size = UDim2.fromOffset(78, 36)
+	btn.Position = UDim2.new(0.82, 0, 0.22, 0)
+	btn.BackgroundColor3 = Color3.fromRGB(30, 32, 38)
+	btn.TextColor3 = Color3.fromRGB(240, 240, 245)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 13
+	btn.Text = "FLY: OFF"
+	btn.AutoButtonColor = false
+	btn.Active = true
+	btn.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 1.5
+	stroke.Color = Color3.fromRGB(90, 96, 112)
+	stroke.Parent = btn
+
+	syncMiniFlyVisual = function()
+		btn.Visible = Config.ShowMiniFlyToggle
+		if Config.FlyEnabled then
+			btn.Text = "FLY: ON"
+			btn.BackgroundColor3 = Color3.fromRGB(28, 130, 72)
+			stroke.Color = Color3.fromRGB(95, 235, 145)
+		else
+			btn.Text = "FLY: OFF"
+			btn.BackgroundColor3 = Color3.fromRGB(30, 32, 38)
+			stroke.Color = Color3.fromRGB(90, 96, 112)
+		end
+	end
+
+	-- Logika drag + click/tap tanpa bentrok
+	local dragging = false
+	local moved = false
+	local dragStart = Vector2.zero
+	local startPos = btn.Position
+
+	btn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			dragStart = Vector2.new(input.Position.X, input.Position.Y)
+			startPos = btn.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+			if delta.Magnitude > 6 then
+				moved = true
+			end
+			btn.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if dragging then
+				dragging = false
+				if not moved then
+					setFlyEnabled(not Config.FlyEnabled)
+				end
+			end
+		end
+	end)
+
+	syncMiniFlyVisual()
+end
+
+-- =========================
+-- LOOP WALKSPEED & INFJUMP
+-- =========================
+local function applyLoopWalkSpeed()
+	if not Config.LoopWalkSpeed then return end
+	local hum = getHumanoid()
+	if isAliveHumanoid(hum) and hum.WalkSpeed ~= Config.WalkSpeedValue then
+		hum.WalkSpeed = Config.WalkSpeedValue
+	end
+end
+
+UserInputService.JumpRequest:Connect(function()
+	if not Config.InfJump then return end
+	local hum = getHumanoid()
+	if isAliveHumanoid(hum) then
+		pcall(function()
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end)
+	end
+end)
+
+-- =========================
+-- CLICK KILL (LOGIKA ROOTPART + MANUAL SINGLE-TARGET)
+-- =========================
+local function clearClickKillTarget()
+	clickKillTarget = nil
+	updateNoClip()
+end
+
+local function findEnemyModelFromDescendant(inst)
+	local curr = inst
+	while curr and curr ~= workspace do
+		if curr:IsA("Model") and isModelAliveAndInWorld(curr) then
+			return curr
+		end
+		curr = curr.Parent
+	end
+	return nil
+end
+
+local function findNearestEnemyRootToScreenPos(screenPos)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+
+	local bestModel = nil
+	local bestScreenDist = 75 -- toleransi pixel dekat RootPart musuh saat tap/klik
+
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("Model") and isModelAliveAndInWorld(desc) then
+			local rp = getEnemyRootPart(desc)
+			if rp then
+				local screenPt, onScreen = cam:WorldToViewportPoint(rp.Position)
+				if onScreen and screenPt.Z > 0 then
+					local d = (Vector2.new(screenPt.X, screenPt.Y) - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
+					if d < bestScreenDist then
+						bestScreenDist = d
+						bestModel = desc
+					end
+				end
+			end
+		end
+	end
+
+	return bestModel
+end
+
+local function resolveClickKillTarget(screenPos)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+
+	local ray = cam:ViewportPointToRay(screenPos.X, screenPos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local exclude = {}
+	if getCharacter() then
+		table.insert(exclude, getCharacter())
+	end
+	params.FilterDescendantsInstances = exclude
+
+	local result = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+	if result and result.Instance then
+		local hitModel = findEnemyModelFromDescendant(result.Instance)
+		if hitModel and getEnemyRootPart(hitModel) then
+			return hitModel
+		end
+	end
+
+	-- Fallback ke RootPart musuh terdekat dari posisi klik/tap pada layar
+	return findNearestEnemyRootToScreenPos(screenPos)
+end
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if not Config.ClickKill then return end
+
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		local picked = resolveClickKillTarget(input.Position)
+		if picked then
+			clickKillTarget = picked
+			if Config.FlyEnabled then
+				setFlyEnabled(false)
+			end
+			updateNoClip()
+		end
+	end
+end)
+
+-- =========================
+-- AUTO COLLECT JAR (+ RADIUS & SAFE STEP)
+-- =========================
+local lastJarStep = 0
+
+local function isJarCandidate(obj)
+	if not obj or not obj:IsDescendantOf(workspace) then return false end
+	local nameLower = string.lower(obj.Name)
+	local isNamedJar = nameLower == "jairs" or nameLower:find("^jair") ~= nil or nameLower:find("jar") ~= nil
+	if not isNamedJar then
+		local parent = obj.Parent
+		while parent and parent ~= workspace do
+			local pLower = string.lower(parent.Name)
+			if pLower == "jairs" or pLower:find("^jair") ~= nil or pLower:find("jar") ~= nil then
+				if obj:IsA("BasePart") or obj:IsA("Model") then
+					return true
+				end
+			end
+			parent = parent.Parent
+		end
+		return false
+	end
+
+	if obj:IsA("BasePart") or obj:IsA("Model") then
+		if obj:IsA("Model") and #obj:GetChildren() == 0 then
+			return false
+		end
+		return true
+	end
+	return false
+end
+
+local function findNearestJar(originPos)
+	local nearest = nil
+	local bestDist = Config.JarRadius
+
+	local priorityFolders = {}
+	for _, sec in ipairs(workspace:GetChildren()) do
+		if sec.Name:match("^Section_") then
+			if sec:FindFirstChild("Jairs") then
+				table.insert(priorityFolders, sec.Jairs)
+			end
+			if sec:FindFirstChild("Assets") and sec.Assets:FindFirstChild("Jairs") then
+				table.insert(priorityFolders, sec.Assets.Jairs)
+			end
+		end
+	end
+
+	local scanList = #priorityFolders > 0 and priorityFolders or { workspace }
+	for _, rootFolder in ipairs(scanList) do
+		for _, desc in ipairs(rootFolder:GetDescendants()) do
+			if (desc:IsA("BasePart") or desc:IsA("Model")) and isJarCandidate(desc) then
+				local pos = getInstancePosition(desc)
+				if pos then
+					local d = (pos - originPos).Magnitude
+					if d <= bestDist then
+						bestDist = d
+						nearest = desc
+					end
+				end
+			end
+		end
+	end
+
+	return nearest, bestDist
+end
+
+local function tryTriggerPromptsNear(pos, maxDist)
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and obj.Enabled then
+			local pPos = getInstancePosition(obj.Parent)
+			if pPos and (pPos - pos).Magnitude <= maxDist then
+				pcall(function()
+					fireproximityprompt(obj)
+				end)
+			end
+		end
+	end
+end
+
+local function stepAutoCollectJar()
+	if not Config.AutoCollectJar then return end
+	if os.clock() - lastJarStep < Config.JarStepDelay then return end
+
+	local root = getRoot()
+	local hum = getHumanoid()
+	if not root or not isAliveHumanoid(hum) then return end
+
+	lastJarStep = os.clock()
+	local jar, dist = findNearestJar(root.Position)
+	if not jar then return end
+
+	local jarPos = getInstancePosition(jar)
+	if not jarPos or dist > Config.JarRadius then return end
+
+	local delta = jarPos - root.Position
+	local stepDist = math.min(delta.Magnitude, 18)
+	local nextPos = delta.Magnitude > 1 and (root.Position + delta.Unit * stepDist + Vector3.new(0, 2, 0)) or (jarPos + Vector3.new(0, 2, 0))
+
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.CFrame = CFrame.lookAt(nextPos, jarPos)
+
+	if (root.Position - jarPos).Magnitude <= 14 then
+		tryTriggerPromptsNear(jarPos, 16)
+	end
+end
+
+-- =========================
+-- AUTO ATTACK / PUNCH
+-- =========================
+local lastPunchTime = 0
+
+local function resolvePunchName(char)
+	local punchName = "Punch"
+	if AbilityDataMod and BooksMod and type(AbilityDataMod.GetLoadout) == "function" and type(BooksMod.GetForModel) == "function" then
+		pcall(function()
+			local cfg = BooksMod.GetForModel(char, "Player")
+			local loadout = AbilityDataMod.GetLoadout(cfg)
+			if loadout and type(loadout.basic) == "string" and loadout.basic ~= "" then
+				punchName = loadout.basic
+			end
+		end)
+	end
+	return punchName
+end
+
+local function getAimDirection()
+	local root = getRoot()
+	local focus = nil
+	if clickKillTarget and isModelAliveAndInWorld(clickKillTarget) then
+		focus = clickKillTarget
+	elseif Config.AutoFarm and currentTarget and isModelAliveAndInWorld(currentTarget) then
+		focus = currentTarget
+	end
+
+	if focus and root then
+		local eRoot = getEnemyRootPart(focus)
+		if eRoot then
+			local dir = eRoot.Position - root.Position
+			if dir.Magnitude > 0.05 then
+				return dir.Unit
+			end
+		end
+	end
+
+	local cam = workspace.CurrentCamera
+	return cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+end
+
+local function stepAutoPunch(forcePunch)
+	if not forcePunch and not Config.AutoPunch then return end
+	if os.clock() - lastPunchTime < Config.PunchCooldown then return end
+
+	local char = getCharacter()
+	local hum = getHumanoid()
+	if not char or not isAliveHumanoid(hum) then return end
+	if char:GetAttribute("Dead") == true then return end
+
+	lastPunchTime = os.clock()
+	local punchName = resolvePunchName(char)
+	local aimDir = getAimDirection()
+
+	if CombatActionEvent and CombatActionEvent:IsA("RemoteEvent") then
+		pcall(function()
+			CombatActionEvent:FireServer(punchName, aimDir)
+		end)
+	end
+end
+
+-- =========================
+-- LOOP UTAMA & ANTI-STUCK
+-- =========================
+local lastProgressPos = nil
+local lastProgressTime = os.clock()
+
+local function resetTargetState()
+	currentTarget = nil
+	local root = getRoot()
+	lastProgressPos = root and root.Position
+	lastProgressTime = os.clock()
+end
+
+local function stopAutoFarm()
+	Config.AutoFarm = false
+	currentTarget = nil
+	updateNoClip()
+end
+
+local function startAutoFarm()
+	Config.AutoFarm = true
+	resetTargetState()
+	updateNoClip()
+end
+
+RunService.Heartbeat:Connect(function()
+	applyLoopWalkSpeed()
+
+	-- 1. Prioritas Click Kill (manual single-target, tidak looping cari target baru setelah mati)
+	if Config.ClickKill and clickKillTarget then
+		if not isModelAliveAndInWorld(clickKillTarget) then
+			clearClickKillTarget()
+		else
+			moveToTarget(clickKillTarget)
+			if Config.ClickKillPunch then
+				stepAutoPunch(true)
+			end
+			return
+		end
+	end
+
+	-- 2. Mobile / Analog Fly saat aktif
+	if Config.FlyEnabled then
+		stepMobileFly()
+		stepAutoPunch(false)
+		return
+	end
+
+	-- 3. Auto Farm reguler
+	if Config.AutoFarm then
+		local r = getRoot()
+		local h = getHumanoid()
+		if not r or not isAliveHumanoid(h) then
+			currentTarget = nil
+			return
+		end
+
+		if lastProgressPos then
+			if (r.Position - lastProgressPos).Magnitude > 2.5 then
+				lastProgressPos = r.Position
+				lastProgressTime = os.clock()
+			elseif os.clock() - lastProgressTime > Config.AntiStuckTime then
+				currentTarget = nil
+				lastProgressPos = r.Position
+				lastProgressTime = os.clock()
+			end
+		else
+			lastProgressPos = r.Position
+			lastProgressTime = os.clock()
+		end
+
+		if currentTarget and not isValidEnemyModel(currentTarget, r.Position) then
+			currentTarget = nil
+		end
+
+		if not currentTarget then
+			currentTarget = findBestTarget()
+		end
+
+		if currentTarget then
+			moveToTarget(currentTarget)
+			stepAutoPunch(false)
+		elseif Config.AutoCollectJar then
+			stepAutoCollectJar()
+		end
+		return
+	end
+
+	-- 4. Auto Attack / Punch berdiri sendiri
+	stepAutoPunch(false)
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(Config.JarStepDelay)
+		if Config.AutoCollectJar and not Config.FlyEnabled and not clickKillTarget and (not Config.AutoFarm or not currentTarget) then
+			stepAutoCollectJar()
+		end
+	end
+end)
+
+LocalPlayer.CharacterAdded:Connect(function()
+	clearFlyMovers()
+	clearClickKillTarget()
+	resetTargetState()
+	createDraggableMiniFlyToggle()
+	task.wait(0.25)
+	if Config.FlyEnabled then
+		setFlyEnabled(true)
+	else
+		updateNoClip()
+	end
+end)
+
+createDraggableMiniFlyToggle()
+
+-- =========================
+-- RAYFIELD UI
+-- =========================
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "redrosehub",
+	Icon = 0,
+	LoadingTitle = "redrosehub",
+	LoadingSubtitle = "Click Kill RootPart • Auto Punch • Mini Fly • WalkSpeed & InfJump",
+	Theme = "Default",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "redrosehub",
+		FileName = "Config"
+	},
+	KeySystem = false,
+})
+
+local FarmTab = Window:CreateTab("Farm", 4483362458)
+local CombatTab = Window:CreateTab("Combat", 4483362458)
+local MoveTab = Window:CreateTab("Movement & Jars", 4483362458)
+
+FarmTab:CreateSection("Auto Farm Controls")
+
+local autoFarmToggle = FarmTab:CreateToggle({
+	Name = "Auto Farm",
+	CurrentValue = Config.AutoFarm,
+	Flag = "AutoFarmToggle",
+	Callback = function(Value)
+		if Value then
+			startAutoFarm()
+		else
+			stopAutoFarm()
+		end
+	end,
+})
+
+FarmTab:CreateSection("Click Kill (Manual Lock)")
+
+FarmTab:CreateToggle({
+	Name = "Click Kill Mode",
+	CurrentValue = Config.ClickKill,
+	Flag = "ClickKillToggle",
+	Callback = function(Value)
+		Config.ClickKill = Value
+		if not Value then
+			clearClickKillTarget()
+		end
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Auto Punch On Click Kill",
+	CurrentValue = Config.ClickKillPunch,
+	Flag = "ClickKillPunchToggle",
+	Callback = function(Value)
+		Config.ClickKillPunch = Value
+	end,
+})
+
+FarmTab:CreateButton({
+	Name = "Release Click Kill Target",
+	Callback = function()
+		clearClickKillTarget()
+		Rayfield:Notify({
+			Title = "redrosehub",
+			Content = "Target Click Kill dilepas.",
+			Duration = 2,
+		})
+	end,
+})
+
+FarmTab:CreateSection("Position & Target")
+
+FarmTab:CreateDropdown({
+	Name = "Position Mode",
+	Options = { "Above", "Behind", "Orbit" },
+	CurrentOption = { Config.PositionMode },
+	MultipleOptions = false,
+	Flag = "PositionModeDropdown",
+	Callback = function(Options)
+		local chosen = (type(Options) == "table" and Options[1]) or Options or "Orbit"
+		Config.PositionMode = tostring(chosen)
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Boss Priority",
+	CurrentValue = Config.BossPriority,
+	Flag = "BossPriorityToggle",
+	Callback = function(Value)
+		Config.BossPriority = Value
+		resetTargetState()
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Only Bosses",
+	CurrentValue = Config.OnlyBosses,
+	Flag = "OnlyBossesToggle",
+	Callback = function(Value)
+		Config.OnlyBosses = Value
+		resetTargetState()
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "NoClip While Farming",
+	CurrentValue = Config.NoClipWhileFarming,
+	Flag = "NoClipToggle",
+	Callback = function(Value)
+		Config.NoClipWhileFarming = Value
+		updateNoClip()
+	end,
+})
+
+local enemyDropdown = FarmTab:CreateDropdown({
+	Name = "Selected Enemy",
+	Options = EnemyCandidates,
+	CurrentOption = { Config.SelectedEnemy },
+	MultipleOptions = false,
+	Flag = "SelectedEnemyDropdown",
+	Callback = function(Options)
+		local chosen = (type(Options) == "table" and Options[1]) or Options or "ALL"
+		Config.SelectedEnemy = tostring(chosen)
+		resetTargetState()
+	end,
+})
+
+FarmTab:CreateButton({
+	Name = "Refresh Enemy List",
+	Callback = function()
+		refreshEnemyLists()
+		enemyDropdown:Refresh(EnemyCandidates, true)
+		enemyDropdown:Set({ Config.SelectedEnemy })
+		Rayfield:Notify({
+			Title = "redrosehub",
+			Content = "Terdeteksi " .. tostring(#EnemyCandidates - 1) .. " enemy.",
+			Duration = 2.5,
+		})
+	end,
+})
+
+FarmTab:CreateSlider({
+	Name = "Search Radius",
+	Range = { 50, 2000 },
+	Increment = 25,
+	Suffix = " studs",
+	CurrentValue = Config.Radius,
+	Flag = "RadiusSlider",
+	Callback = function(Value)
+		Config.Radius = Value
+	end,
+})
+
+FarmTab:CreateSlider({
+	Name = "Distance",
+	Range = { 2, 30 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = Config.Distance,
+	Flag = "DistanceSlider",
+	Callback = function(Value)
+		Config.Distance = Value
+	end,
+})
+
+FarmTab:CreateSlider({
+	Name = "Height Offset",
+	Range = { -15, 40 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = Config.HeightOffset,
+	Flag = "HeightOffsetSlider",
+	Callback = function(Value)
+		Config.HeightOffset = Value
+	end,
+})
+
+FarmTab:CreateSlider({
+	Name = "Anti-Stuck Time",
+	Range = { 1.5, 10 },
+	Increment = 0.5,
+	Suffix = "s",
+	CurrentValue = Config.AntiStuckTime,
+	Flag = "AntiStuckSlider",
+	Callback = function(Value)
+		Config.AntiStuckTime = Value
+	end,
+})
+
+FarmTab:CreateButton({
+	Name = "Force Reset Target",
+	Callback = function()
+		resetTargetState()
+		Rayfield:Notify({
+			Title = "redrosehub",
+			Content = "Target di-reset dan mencari ulang.",
+			Duration = 2,
+		})
+	end,
+})
+
+CombatTab:CreateSection("Auto Attack / Punch")
+
+CombatTab:CreateToggle({
+	Name = "Auto Attack / Punch",
+	CurrentValue = Config.AutoPunch,
+	Flag = "AutoPunchToggle",
+	Callback = function(Value)
+		Config.AutoPunch = Value
+	end,
+})
+
+CombatTab:CreateSlider({
+	Name = "Punch Cooldown",
+	Range = { 0.08, 0.80 },
+	Increment = 0.02,
+	Suffix = "s",
+	CurrentValue = Config.PunchCooldown,
+	Flag = "PunchCooldownSlider",
+	Callback = function(Value)
+		Config.PunchCooldown = Value
+	end,
+})
+
+CombatTab:CreateButton({
+	Name = "Stop All",
+	Callback = function()
+		stopAutoFarm()
+		clearClickKillTarget()
+		Config.ClickKill = false
+		Config.AutoPunch = false
+		Config.LoopWalkSpeed = false
+		Config.InfJump = false
+		Config.AutoCollectJar = false
+		setFlyEnabled(false)
+		autoFarmToggle:Set(false)
+		Rayfield:Notify({
+			Title = "redrosehub",
+			Content = "Semua fitur dimatikan.",
+			Duration = 2.5,
+		})
+	end,
+})
+
+MoveTab:CreateSection("Fly & Draggable Mini Toggle")
+
+MoveTab:CreateToggle({
+	Name = "Fly (Analog / Mobile)",
+	CurrentValue = Config.FlyEnabled,
+	Flag = "FlyToggle",
+	Callback = function(Value)
+		setFlyEnabled(Value)
+	end,
+})
+
+MoveTab:CreateToggle({
+	Name = "Show Mini Fly Toggle",
+	CurrentValue = Config.ShowMiniFlyToggle,
+	Flag = "ShowMiniFlyToggleFlag",
+	Callback = function(Value)
+		Config.ShowMiniFlyToggle = Value
+		if syncMiniFlyVisual then
+			syncMiniFlyVisual()
+		end
+	end,
+})
+
+MoveTab:CreateSlider({
+	Name = "Fly Speed",
+	Range = { 15, 250 },
+	Increment = 5,
+	Suffix = " studs/s",
+	CurrentValue = Config.FlySpeed,
+	Flag = "FlySpeedSlider",
+	Callback = function(Value)
+		Config.FlySpeed = Value
+	end,
+})
+
+MoveTab:CreateToggle({
+	Name = "Fly NoClip",
+	CurrentValue = Config.FlyNoClip,
+	Flag = "FlyNoClipToggle",
+	Callback = function(Value)
+		Config.FlyNoClip = Value
+		updateNoClip()
+	end,
+})
+
+MoveTab:CreateButton({
+	Name = "Fly Up (+)",
+	Callback = function()
+		flyVerticalInput = (flyVerticalInput == 1) and 0 or 1
+	end,
+})
+
+MoveTab:CreateButton({
+	Name = "Fly Down (-)",
+	Callback = function()
+		flyVerticalInput = (flyVerticalInput == -1) and 0 or -1
+	end,
+})
+
+MoveTab:CreateButton({
+	Name = "Hover Neutral (0)",
+	Callback = function()
+		flyVerticalInput = 0
+	end,
+})
+
+MoveTab:CreateSection("WalkSpeed & InfJump")
+
+MoveTab:CreateToggle({
+	Name = "Loop WalkSpeed",
+	CurrentValue = Config.LoopWalkSpeed,
+	Flag = "LoopWalkSpeedToggle",
+	Callback = function(Value)
+		Config.LoopWalkSpeed = Value
+		if Value then
+			applyLoopWalkSpeed()
+		end
+	end,
+})
+
+MoveTab:CreateSlider({
+	Name = "WalkSpeed Value",
+	Range = { 16, 150 },
+	Increment = 2,
+	Suffix = " walk/s",
+	CurrentValue = Config.WalkSpeedValue,
+	Flag = "WalkSpeedSlider",
+	Callback = function(Value)
+		Config.WalkSpeedValue = Value
+		if Config.LoopWalkSpeed then
+			applyLoopWalkSpeed()
+		end
+	end,
+})
+
+MoveTab:CreateToggle({
+	Name = "InfJump",
+	CurrentValue = Config.InfJump,
+	Flag = "InfJumpToggle",
+	Callback = function(Value)
+		Config.InfJump = Value
+	end,
+})
+
+MoveTab:CreateSection("Auto Collect Jar")
+
+MoveTab:CreateToggle({
+	Name = "Auto Collect Jar",
+	CurrentValue = Config.AutoCollectJar,
+	Flag = "AutoCollectJarToggle",
+	Callback = function(Value)
+		Config.AutoCollectJar = Value
+	end,
+})
+
+MoveTab:CreateSlider({
+	Name = "Jar Radius",
+	Range = { 10, 350 },
+	Increment = 10,
+	Suffix = " studs",
+	CurrentValue = Config.JarRadius,
+	Flag = "JarRadiusSlider",
+	Callback = function(Value)
+		Config.JarRadius = Value
+	end,
+})
+
+MoveTab:CreateSlider({
+	Name = "Step Delay",
+	Range = { 0.1, 1.0 },
+	Increment = 0.05,
+	Suffix = "s",
+	CurrentValue = Config.JarStepDelay,
+	Flag = "JarStepDelaySlider",
+	Callback = function(Value)
+		Config.JarStepDelay = Value
+	end,
+})
