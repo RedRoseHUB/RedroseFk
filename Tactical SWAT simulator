@@ -1,0 +1,522 @@
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+-- // Ayarlar
+local Settings = {
+    Aimbot = true,
+    ESP = true,
+    WallCheck = true,
+    FOV = 150,
+    ShowFOV = true,
+    ThemeColor = Color3.fromRGB(255, 105, 180),
+    DarkBg = Color3.fromRGB(15, 15, 15),
+    ArmedColor = Color3.fromRGB(255, 0, 0),
+    UnarmedColor = Color3.fromRGB(0, 255, 0),
+    Platform = "Mobile",
+
+    -- Fitur tambahan
+    CFly = false,
+    CFlySpeed = 60,
+    Noclip = false,
+    Fullbright = false,
+    NoFog = false,
+    InfJump = false,
+    WalkSpeedMultEnabled = false,
+    WalkSpeedMult = 1.5,
+}
+
+-- // Logic Aimbot & ESP (dipertahankan)
+local FOVCircle = Drawing.new("Circle")
+FOVCircle.Thickness = 1.5
+FOVCircle.Transparency = 0.8
+FOVCircle.Color = Settings.ThemeColor
+
+local function HasTool(model)
+    return model:FindFirstChildOfClass("Tool") ~= nil
+end
+
+local function GetTarget()
+    local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    local closestDist = Settings.FOV
+    local target = nil
+    if Settings.FOV == 0 or not Settings.Aimbot then return nil end
+
+    for _, obj in pairs(workspace:GetChildren()) do
+        local hum = obj:FindFirstChildOfClass("Humanoid")
+        local head = obj:FindFirstChild("Head")
+        if hum and head and obj ~= LocalPlayer.Character and HasTool(obj) then
+            local pos, vis = Camera:WorldToViewportPoint(head.Position)
+            if vis then
+                local dist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                if dist < closestDist then
+                    local obs = Camera:GetPartsObscuringTarget({head.Position}, {LocalPlayer.Character, obj})
+                    if not Settings.WallCheck or #obs == 0 then
+                        closestDist = dist
+                        target = head
+                    end
+                end
+            end
+        end
+    end
+    return target
+end
+
+-- // CFly Logic (Analog Mobile & Camera-Relative)
+local cflyConn = nil
+local function stopCFly()
+    if cflyConn then
+        cflyConn:Disconnect()
+        cflyConn = nil
+    end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hrp then
+        hrp.AssemblyLinearVelocity = Vector3.zero
+    end
+    if hum then
+        hum.PlatformStand = false
+    end
+end
+
+local function isMobileJumpHeld()
+    local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not pgui then return false end
+    local touchGui = pgui:FindFirstChild("TouchGui")
+    local tc = touchGui and touchGui:FindFirstChild("TouchControlFrame")
+    local jumpBtn = tc and tc:FindFirstChild("JumpButton")
+    return jumpBtn and jumpBtn.Visible and (jumpBtn.ImageTransparency or 1) < 0.85
+end
+
+local function startCFly()
+    stopCFly()
+    cflyConn = RunService.RenderStepped:Connect(function()
+        if not Settings.CFly then
+            stopCFly()
+            return
+        end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not char or not hrp or not hum or hum.Health <= 0 then return end
+
+        hum.PlatformStand = true
+        local moveDir = Vector3.zero
+        local camCF = Camera.CFrame
+        local lookDir = camCF.LookVector
+        local rightDir = camCF.RightVector
+
+        local md = hum.MoveDirection
+        if md.Magnitude > 0.01 then
+            local flatLook = Vector3.new(lookDir.X, 0, lookDir.Z)
+            local flatRight = Vector3.new(rightDir.X, 0, rightDir.Z)
+            if flatLook.Magnitude > 0.001 and flatRight.Magnitude > 0.001 then
+                local fwdAmt = md:Dot(flatLook.Unit)
+                local rightAmt = md:Dot(flatRight.Unit)
+                moveDir = moveDir + (lookDir * fwdAmt) + (rightDir * rightAmt)
+            else
+                moveDir = moveDir + md
+            end
+        end
+
+        if not UserInputService:GetFocusedTextBox() then
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir = moveDir + lookDir end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir = moveDir - lookDir end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir = moveDir + rightDir end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir = moveDir - rightDir end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir = moveDir + Vector3.new(0, 1, 0) end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then moveDir = moveDir - Vector3.new(0, 1, 0) end
+        end
+
+        if isMobileJumpHeld() then
+            moveDir = moveDir + Vector3.new(0, 1, 0)
+        end
+
+        if moveDir.Magnitude > 0.001 then
+            hrp.AssemblyLinearVelocity = moveDir.Unit * Settings.CFlySpeed
+        else
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end
+    end)
+end
+
+-- // Noclip & WalkSpeed Multiplier Loop
+RunService.Stepped:Connect(function()
+    local char = LocalPlayer.Character
+    if not char then return end
+
+    if Settings.Noclip then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+    end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and Settings.WalkSpeedMultEnabled then
+        hum.WalkSpeed = 16 * Settings.WalkSpeedMult
+    end
+end)
+
+-- // Infinite Jump
+UserInputService.JumpRequest:Connect(function()
+    if Settings.InfJump then
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0 then
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end
+end)
+
+-- // Fullbright & No Fog
+local origLighting = {
+    Brightness = Lighting.Brightness,
+    ClockTime = Lighting.ClockTime,
+    FogEnd = Lighting.FogEnd,
+    FogStart = Lighting.FogStart,
+    GlobalShadows = Lighting.GlobalShadows,
+}
+
+local function applyLightingMods()
+    if Settings.Fullbright then
+        Lighting.Brightness = 2
+        Lighting.ClockTime = 14
+        Lighting.GlobalShadows = false
+    else
+        Lighting.Brightness = origLighting.Brightness
+        Lighting.ClockTime = origLighting.ClockTime
+        Lighting.GlobalShadows = origLighting.GlobalShadows
+    end
+
+    if Settings.NoFog then
+        Lighting.FogEnd = 1e6
+        Lighting.FogStart = 1e6
+        for _, desc in ipairs(Lighting:GetDescendants()) do
+            if desc:IsA("Atmosphere") then
+                desc:SetAttribute("OrigDensity", desc:GetAttribute("OrigDensity") or desc.Density)
+                desc.Density = 0
+            end
+        end
+    else
+        Lighting.FogEnd = origLighting.FogEnd
+        Lighting.FogStart = origLighting.FogStart
+        for _, desc in ipairs(Lighting:GetDescendants()) do
+            if desc:IsA("Atmosphere") then
+                local origD = desc:GetAttribute("OrigDensity")
+                if origD ~= nil then desc.Density = origD end
+            end
+        end
+    end
+end
+
+-- // Main RenderStepped Loop (Aimbot & ESP)
+RunService.RenderStepped:Connect(function()
+    if not Settings.Platform then return end
+
+    local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    FOVCircle.Position = center
+    FOVCircle.Radius = Settings.FOV
+    FOVCircle.Visible = (Settings.ShowFOV and Settings.FOV > 0)
+
+    local isAiming = (Settings.Platform == "PC" and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) or (Settings.Platform == "Mobile")
+
+    if Settings.Aimbot and isAiming then
+        local t = GetTarget()
+        if t then Camera.CFrame = CFrame.new(Camera.CFrame.Position, t.Position) end
+    end
+
+    if Settings.ESP then
+        for _, obj in pairs(workspace:GetChildren()) do
+            local hum = obj:FindFirstChildOfClass("Humanoid")
+            if hum and obj ~= LocalPlayer.Character then
+                local hl = obj:FindFirstChild("RedRoseESP") or Instance.new("Highlight", obj)
+                hl.Name = "RedRoseESP"
+                hl.FillColor = HasTool(obj) and Settings.ArmedColor or Settings.UnarmedColor
+                hl.OutlineColor = hl.FillColor
+                hl.Enabled = true
+            end
+        end
+    else
+        for _, obj in pairs(workspace:GetChildren()) do
+            local hl = obj:FindFirstChild("RedRoseESP")
+            if hl then hl:Destroy() end
+        end
+    end
+end)
+
+-- // Mini Floating Button (CFly)
+local CFlyToggleRef = nil
+local FloatingGui = Instance.new("ScreenGui")
+FloatingGui.Name = "RedRoseCFlyMiniGui"
+FloatingGui.IgnoreGuiInset = true
+FloatingGui.ResetOnSpawn = false
+FloatingGui.DisplayOrder = 9999
+pcall(function() FloatingGui.Parent = game:GetService("CoreGui") end)
+if not FloatingGui.Parent then
+    FloatingGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local MiniCFlyBtn = Instance.new("TextButton")
+MiniCFlyBtn.Name = "MiniCFlyButton"
+MiniCFlyBtn.Size = UDim2.new(0, 74, 0, 34)
+MiniCFlyBtn.Position = UDim2.new(0, 16, 0.5, -17)
+MiniCFlyBtn.BackgroundColor3 = Settings.DarkBg
+MiniCFlyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MiniCFlyBtn.Font = Enum.Font.GothamBold
+MiniCFlyBtn.TextSize = 12
+MiniCFlyBtn.Text = "CFly: OFF"
+MiniCFlyBtn.AutoButtonColor = false
+MiniCFlyBtn.Parent = FloatingGui
+
+local miniCorner = Instance.new("UICorner", MiniCFlyBtn)
+miniCorner.CornerRadius = UDim.new(0, 8)
+
+local miniStroke = Instance.new("UIStroke", MiniCFlyBtn)
+miniStroke.Thickness = 1.5
+miniStroke.Color = Settings.ThemeColor
+
+local function updateMiniCFlyVisual(state)
+    if state then
+        MiniCFlyBtn.Text = "CFly: ON"
+        MiniCFlyBtn.BackgroundColor3 = Settings.ThemeColor
+    else
+        MiniCFlyBtn.Text = "CFly: OFF"
+        MiniCFlyBtn.BackgroundColor3 = Settings.DarkBg
+    end
+end
+
+local function setCFlyState(state, syncRayfield)
+    Settings.CFly = state
+    if state then startCFly() else stopCFly() end
+    updateMiniCFlyVisual(state)
+    if syncRayfield and CFlyToggleRef and CFlyToggleRef.Set then
+        pcall(function()
+            CFlyToggleRef:Set(state)
+        end)
+    end
+end
+
+-- Drag & Tap Handler untuk Mobile & PC
+do
+    local dragging = false
+    local moved = false
+    local activeInput = nil
+    local dragStart = nil
+    local startPos = nil
+
+    MiniCFlyBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            moved = false
+            activeInput = input
+            dragStart = input.Position
+            startPos = MiniCFlyBtn.Position
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        local isMatch = (input == activeInput) or (activeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+        if isMatch then
+            local delta = input.Position - dragStart
+            if delta.Magnitude > 6 then
+                moved = true
+            end
+            MiniCFlyBtn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if dragging and input == activeInput then
+            dragging = false
+            activeInput = nil
+            if not moved then
+                setCFlyState(not Settings.CFly, true)
+            end
+        end
+    end)
+end
+
+-- // Rayfield UI
+local Window = Rayfield:CreateWindow({
+    Name = "RedRoseHub | v2",
+    Icon = 0,
+    LoadingTitle = "RedRoseHub",
+    LoadingSubtitle = "by RedRose",
+    Theme = "Default",
+    DisableRayfieldPrompts = false,
+    DisableBuildWarnings = false,
+    ConfigurationSaving = {
+        Enabled = false,
+        FolderName = "RedRoseHub",
+        FileName = "Config"
+    },
+    KeySystem = false
+})
+
+local CombatTab = Window:CreateTab("Combat & ESP", 4483362458)
+local PlayerTab = Window:CreateTab("Player", 4483362458)
+local VisualTab = Window:CreateTab("Visuals", 4483362458)
+
+CombatTab:CreateSection("Platform & Aimbot")
+
+CombatTab:CreateDropdown({
+    Name = "Platform",
+    Options = { "Mobile", "PC" },
+    CurrentOption = { Settings.Platform },
+    MultipleOptions = false,
+    Flag = "RedRosePlatformDropdown",
+    Callback = function(Value)
+        local chosen = type(Value) == "table" and Value[1] or Value
+        Settings.Platform = chosen or "Mobile"
+    end
+})
+
+CombatTab:CreateToggle({
+    Name = "Aimbot",
+    CurrentValue = Settings.Aimbot,
+    Flag = "RedRoseAimbotToggle",
+    Callback = function(Value)
+        Settings.Aimbot = Value
+    end
+})
+
+CombatTab:CreateToggle({
+    Name = "Wall Check",
+    CurrentValue = Settings.WallCheck,
+    Flag = "RedRoseWallCheckToggle",
+    Callback = function(Value)
+        Settings.WallCheck = Value
+    end
+})
+
+CombatTab:CreateSection("FOV & ESP")
+
+CombatTab:CreateToggle({
+    Name = "FOV Show",
+    CurrentValue = Settings.ShowFOV,
+    Flag = "RedRoseShowFOVToggle",
+    Callback = function(Value)
+        Settings.ShowFOV = Value
+    end
+})
+
+CombatTab:CreateDropdown({
+    Name = "FOV Size",
+    Options = { "Off", "50", "100", "150", "250" },
+    CurrentOption = { tostring(Settings.FOV) },
+    MultipleOptions = false,
+    Flag = "RedRoseFOVSizeDropdown",
+    Callback = function(Value)
+        local chosen = type(Value) == "table" and Value[1] or Value
+        Settings.FOV = (chosen == "Off") and 0 or (tonumber(chosen) or 150)
+    end
+})
+
+CombatTab:CreateToggle({
+    Name = "ESP",
+    CurrentValue = Settings.ESP,
+    Flag = "RedRoseESPToggle",
+    Callback = function(Value)
+        Settings.ESP = Value
+    end
+})
+
+PlayerTab:CreateSection("Movement & Speed")
+
+PlayerTab:CreateToggle({
+    Name = "WalkSpeed Multiplier",
+    CurrentValue = Settings.WalkSpeedMultEnabled,
+    Flag = "RedRoseWSMultToggle",
+    Callback = function(Value)
+        Settings.WalkSpeedMultEnabled = Value
+        if not Value then
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum then hum.WalkSpeed = 16 end
+        end
+    end
+})
+
+PlayerTab:CreateSlider({
+    Name = "WalkSpeed Multiplier",
+    Range = { 1, 5 },
+    Increment = 0.5,
+    Suffix = "x",
+    CurrentValue = Settings.WalkSpeedMult,
+    Flag = "RedRoseWSMultSlider",
+    Callback = function(Value)
+        Settings.WalkSpeedMult = Value
+    end
+})
+
+PlayerTab:CreateToggle({
+    Name = "Infinite Jump",
+    CurrentValue = Settings.InfJump,
+    Flag = "RedRoseInfJumpToggle",
+    Callback = function(Value)
+        Settings.InfJump = Value
+    end
+})
+
+PlayerTab:CreateToggle({
+    Name = "Noclip",
+    CurrentValue = Settings.Noclip,
+    Flag = "RedRoseNoclipToggle",
+    Callback = function(Value)
+        Settings.Noclip = Value
+    end
+})
+
+PlayerTab:CreateSection("CFly")
+
+CFlyToggleRef = PlayerTab:CreateToggle({
+    Name = "CFly",
+    CurrentValue = Settings.CFly,
+    Flag = "RedRoseCFlyToggle",
+    Callback = function(Value)
+        setCFlyState(Value, false)
+    end
+})
+
+PlayerTab:CreateSlider({
+    Name = "CFly Speed",
+    Range = { 15, 200 },
+    Increment = 5,
+    Suffix = "spd",
+    CurrentValue = Settings.CFlySpeed,
+    Flag = "RedRoseCFlySpeedSlider",
+    Callback = function(Value)
+        Settings.CFlySpeed = Value
+    end
+})
+
+VisualTab:CreateSection("Lighting")
+
+VisualTab:CreateToggle({
+    Name = "Fullbright",
+    CurrentValue = Settings.Fullbright,
+    Flag = "RedRoseFullbrightToggle",
+    Callback = function(Value)
+        Settings.Fullbright = Value
+        applyLightingMods()
+    end
+})
+
+VisualTab:CreateToggle({
+    Name = "No Fog",
+    CurrentValue = Settings.NoFog,
+    Flag = "RedRoseNoFogToggle",
+    Callback = function(Value)
+        Settings.NoFog = Value
+        applyLightingMods()
+    end
+})
