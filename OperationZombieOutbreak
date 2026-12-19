@@ -1,4 +1,4 @@
--- Rayfield UI Script | Normal Silent Aim, Ranged Melee Hit Aura, KillAura, Loot Control & Pull Zombie
+-- Rayfield UI Script | Normal Silent Aim, Ranged Melee Hit Aura, KillAura, Loot Control, Pull Zombie, FOV Hit & Weapon Hit
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -15,7 +15,7 @@ local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 local Window = Rayfield:CreateWindow({
 	Name = "Ashgrove Utility | Rayfield",
 	LoadingTitle = "Loading Combat & Utility Suite",
-	LoadingSubtitle = "Silent Aim, Melee Hit Aura, Loot & Pull",
+	LoadingSubtitle = "Silent Aim, Melee Hit Aura, Loot & FOV Hit",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = "AshgroveRayfieldCfg",
@@ -41,20 +41,32 @@ local Config = {
 	AutoKillRadius = 550,
 	MeleeAuraRadius = 150,
 	MeleeComboMode = "Auto 1-2-3", -- "Auto 1-2-3", "Hold 1", "Hold 2", "Hold 3"
-	MeleeSwingRate = 10, -- 1x s/d 25x (semakin tinggi semakin cepat tick-nya)
+	MeleeSwingRate = 10, -- 1x s/d 25x
 	KillAuraTargetsPerTick = 3,
 	TargetNameFilter = "",
 	WallCheck = false,
 	DeadBodyCheck = true,
+
+	-- Weapon Hit Signal (Saat Pegang Senjata / Gun)
+	WeaponHitAura = false,
+	WeaponHitRadius = 450,
+	WeaponHitDelay = 0.16,
+	WeaponHitTargetsPerTick = 2,
+	WeaponHitOnlyInFov = false,
 
 	-- Pull Zombie / Enemy
 	PullZombieEnabled = false,
 	PullRadius = 120,
 	PullFrontDistance = 7,
 
-	-- Aim & FOV (Static Circle)
+	-- Aim & FOV (Static Circle) + FOV Hit Signal
 	FovEnabled = true,
 	FovRadius = 180,
+	FovHitEnabled = false,
+	FovHitPart = "Head", -- "Head" | "Body"
+	FovHitDelay = 0.35, -- Detik antar hit (anti-spam)
+	FovHitMaxTargets = 2,
+	FovHitRequireMelee = false,
 	AimbotEnabled = false,
 	AimbotSmoothness = 0.45,
 	InstantAimAssist = false,
@@ -101,6 +113,8 @@ local ShotCounter = 0
 local MeleeComboStep = 1
 local LastAutoKillTick = 0
 local LastMeleeAuraTick = 0
+local LastWeaponHitTick = 0
+local LastFovHitTick = 0
 local LastAutoReloadTick = 0
 local LastTargetScanTick = 0
 local LastLootTick = 0
@@ -516,7 +530,7 @@ local function ApplyNoclip(enabled)
 end
 
 --// ==========================================
---// STATIC FOV CIRCLE & NORMAL SILENT AIM
+--// STATIC FOV CIRCLE, NORMAL SILENT AIM & FOV HIT SIGNAL
 --// ==========================================
 local FovCircle = nil
 pcall(function()
@@ -576,6 +590,122 @@ local function FindBestTargetInFov(partMode, requireInFront)
 	end
 
 	return bestPart, bestScreenDist
+end
+
+local function CollectTargetsInFov(partMode, maxCount)
+	local cam = GetCamera()
+	local _, _, hrp = GetCharacter()
+	if not cam or not hrp then return {} end
+
+	local center = GetCenterScreenPos()
+	local radius = Config.FovRadius
+	local camLook = cam.CFrame.LookVector
+	local results = {}
+
+	for _, model in ipairs(RefreshTargetCache(false)) do
+		if model and model.Parent then
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if hum and not IsDeadTarget(model, hum) then
+				local part = GetAimPart(model, partMode or Config.FovHitPart)
+				if part then
+					local toPart = (part.Position - cam.CFrame.Position)
+					if toPart.Magnitude > 0.05 and camLook:Dot(toPart.Unit) > 0.05 then
+						local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+						if onScreen and screenPos.Z > 0 then
+							local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+							if dist2D <= radius and HasLineOfSight(cam.CFrame.Position, part) then
+								table.insert(results, { part = part, dist2D = dist2D })
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	table.sort(results, function(a, b)
+		return a.dist2D < b.dist2D
+	end)
+
+	local capped = {}
+	for i = 1, math.min(#results, math.max(1, maxCount or 1)) do
+		table.insert(capped, results[i].part)
+	end
+	return capped
+end
+
+local function StepFovHitSignal(equippedTool)
+	if not Config.FovHitEnabled then return end
+	local now = os.clock()
+	local delaySec = math.max(0.05, tonumber(Config.FovHitDelay) or 0.35)
+	if (now - LastFovHitTick) < delaySec then return end
+
+	local holdingMelee = IsMeleeTool(equippedTool)
+	if Config.FovHitRequireMelee and not holdingMelee then
+		return
+	end
+
+	local targetsInFov = CollectTargetsInFov(Config.FovHitPart, Config.FovHitMaxTargets)
+	if #targetsInFov == 0 then return end
+
+	LastFovHitTick = now
+	for _, part in ipairs(targetsInFov) do
+		SendRangedHitSignal(part, holdingMelee and equippedTool or nil)
+	end
+end
+
+--// ==========================================
+--// WEAPON HIT SIGNAL (SAAT PEGANG SENJATA)
+--// ==========================================
+local function StepWeaponHitSignal()
+	if not Config.WeaponHitAura then return end
+	local gunTool = GetEquippedGun()
+	if not gunTool then return end
+
+	local _, _, hrp = GetCharacter()
+	local cam = GetCamera()
+	if not hrp or not cam then return end
+
+	local now = os.clock()
+	local baseDelay = math.max(0.04, tonumber(Config.WeaponHitDelay) or 0.16)
+	local interval = Config.FirerateEnabled and math.max(0.04, baseDelay / math.max(1, Config.FirerateMultiplier)) or baseDelay
+	if (now - LastWeaponHitTick) < interval then return end
+
+	local center = GetCenterScreenPos()
+	local candidates = {}
+
+	for _, model in ipairs(RefreshTargetCache(false)) do
+		if model and model.Parent then
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if hum and not IsDeadTarget(model, hum) then
+				local part = GetAimPart(model, Config.SilentAimPart)
+				if part then
+					local dist3D = (part.Position - hrp.Position).Magnitude
+					if dist3D <= Config.WeaponHitRadius and HasLineOfSight(hrp.Position, part) then
+						local inFov = true
+						if Config.WeaponHitOnlyInFov then
+							local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+							inFov = onScreen and screenPos.Z > 0 and ((Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude <= Config.FovRadius)
+						end
+						if inFov then
+							table.insert(candidates, { part = part, dist = dist3D })
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if #candidates == 0 then return end
+	table.sort(candidates, function(a, b)
+		return a.dist < b.dist
+	end)
+
+	LastWeaponHitTick = now
+	local maxHits = math.max(1, math.floor(Config.WeaponHitTargetsPerTick))
+	for i = 1, math.min(#candidates, maxHits) do
+		SendRangedHitSignal(candidates[i].part, nil)
+	end
 end
 
 --// ==========================================
@@ -1181,6 +1311,55 @@ CombatTab:CreateSlider({
 	end
 })
 
+CombatTab:CreateSection("Weapon Hit Signal (Saat Pegang Senjata)")
+CombatTab:CreateToggle({
+	Name = "Weapon Hit Signal (Auto Shoot Hit)",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.WeaponHitAura = v
+		if v then
+			RefreshTargetCache(true)
+		end
+	end
+})
+CombatTab:CreateSlider({
+	Name = "Weapon Hit Radius (Studs)",
+	Range = { 20, 1500 },
+	Increment = 10,
+	Suffix = " studs",
+	CurrentValue = 450,
+	Callback = function(v)
+		Config.WeaponHitRadius = v
+	end
+})
+CombatTab:CreateSlider({
+	Name = "Weapon Hit Delay (Anti-Spam)",
+	Range = { 0.04, 1.5 },
+	Increment = 0.02,
+	Suffix = " s",
+	CurrentValue = 0.16,
+	Callback = function(v)
+		Config.WeaponHitDelay = v
+	end
+})
+CombatTab:CreateSlider({
+	Name = "Weapon Hit Targets Per Tick",
+	Range = { 1, 6 },
+	Increment = 1,
+	Suffix = " target",
+	CurrentValue = 2,
+	Callback = function(v)
+		Config.WeaponHitTargetsPerTick = v
+	end
+})
+CombatTab:CreateToggle({
+	Name = "Weapon Hit Only In FOV",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.WeaponHitOnlyInFov = v
+	end
+})
+
 CombatTab:CreateSection("Pull Zombie / Enemy (Tarik Musuh ke Depan Player)")
 CombatTab:CreateToggle({
 	Name = "Pull Zombie / Enemy",
@@ -1264,6 +1443,57 @@ AimTab:CreateSlider({
 		if FovCircle then
 			FovCircle.Radius = v
 		end
+	end
+})
+
+AimTab:CreateSection("FOV Hit Signal (Anti-Spam)")
+AimTab:CreateToggle({
+	Name = "FOV Hit Signal (Zombie in FOV)",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.FovHitEnabled = v
+		if v then
+			Config.FovEnabled = true
+			if FovCircle then
+				FovCircle.Visible = true
+			end
+			RefreshTargetCache(true)
+		end
+	end
+})
+AimTab:CreateDropdown({
+	Name = "FOV Hit Target Part",
+	Options = { "Head", "Body" },
+	CurrentOption = { "Head" },
+	Callback = function(opt)
+		Config.FovHitPart = type(opt) == "table" and opt[1] or opt
+	end
+})
+AimTab:CreateSlider({
+	Name = "FOV Hit Delay (Anti-Spam)",
+	Range = { 0.05, 2.5 },
+	Increment = 0.05,
+	Suffix = " s",
+	CurrentValue = 0.35,
+	Callback = function(v)
+		Config.FovHitDelay = v
+	end
+})
+AimTab:CreateSlider({
+	Name = "FOV Hit Max Targets",
+	Range = { 1, 6 },
+	Increment = 1,
+	Suffix = " target",
+	CurrentValue = 2,
+	Callback = function(v)
+		Config.FovHitMaxTargets = v
+	end
+})
+AimTab:CreateToggle({
+	Name = "FOV Hit Require Melee Tool",
+	CurrentValue = false,
+	Callback = function(v)
+		Config.FovHitRequireMelee = v
 	end
 })
 
@@ -1804,7 +2034,17 @@ RunService.RenderStepped:Connect(function(dt)
 		LastCamLook = nil
 	end
 
-	-- 7. AutoKill / KillAura + Ranged Melee Hit Aura
+	-- 7. FOV Hit Signal (Anti-Spam)
+	if hrp and cam then
+		StepFovHitSignal(equippedTool)
+	end
+
+	-- 8. Weapon Hit Signal (Saat Pegang Senjata)
+	if hrp and cam then
+		StepWeaponHitSignal()
+	end
+
+	-- 9. AutoKill / KillAura + Ranged Melee Hit Aura
 	local holdingMelee = IsMeleeTool(equippedTool)
 	local meleeAuraActive = Config.MeleeHitAura and holdingMelee
 	if hrp and (Config.AutoKill or meleeAuraActive) then
