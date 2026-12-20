@@ -1,10 +1,10 @@
---[[ RedroseHUB | Find The Anomaly
+--[[ RedroseHUB | Find The Anomaly (Rayfield Edition)
      Rebranded & maintained by RedroseGG / RedroseHUB
-     Mobile & Delta Executor Ready (Draggable 🌹 Floating Button)
+     Full Tell Detector Restored + Draggable 🌹 Floating Button (Mobile/Delta Ready)
 ]]
 
 local CHANGELOG = {
-	{"2026-12-21", "RedroseHUB Edition: Rebranded UI, removed Discord popup, added 🌹 draggable mobile toggle button, fixed duplicate H.Unload() cleanup so Research Logger stops cleanly, added EN/ID quick notices, and separated config/log filenames."},
+	{"2026-12-21", "RedroseHUB Rayfield Edition: Restored full tell detector & all loops, migrated UI to Rayfield, added draggable 🌹 mobile toggle button, fixed duplicate H.Unload()."},
 	{"2026-12-11", "New: Research logger (Extras > General, off by default). Records what passengers do into a local folder so missed tells can be found. Resumes after teleports and saves each session automatically. Nothing is uploaded."},
 	{"2026-12-11", "Fix: switching Auto shoot on while auto farm runs no longer stops the farm from shooting."},
 	{"2026-12-11", "New certain tells: Out of Body, bones cracking, whispering (The Murmur), glitch sounds, second face, Hitchhiker, Dead Stop, and The Runner."},
@@ -49,11 +49,9 @@ local G = getgenv and getgenv() or _G
 if G.RRFTA and G.RRFTA.Unload then pcall(G.RRFTA.Unload) end
 local H = {conns = {}, insts = {}, alive = true, paused = false, queued = false}
 G.RRFTA = H
-print("[RedroseHUB] Find The Anomaly loaded · by RedroseGG")
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
-local TS = game:GetService("TweenService")
 local Http = game:GetService("HttpService")
 local RS = game:GetService("ReplicatedStorage")
 local RunS = game:GetService("RunService")
@@ -83,7 +81,6 @@ local function loop(dt, f)
 	end)
 end
 
------------------------------------------------------------------ settings (auto-saved)
 local S = {
 	Detect = true, ESP = true, Trust = true, TellNotify = true, Learn = true, Logger = false,
 	AutoScan = false, ScanUnknown = false,
@@ -93,6 +90,7 @@ local S = {
 	AutoQueue = false, QueueDiff = "Normal", AutoDaily = false,
 	PassESP = false, PlayerESP = false, Fullbright = false,
 	Panel = true, Notify = true, AntiAFK = true, ReloadTP = true, No3D = false,
+	GuideCat = "All",
 }
 local CFG = "RedroseFTA_Config.json"
 pcall(function()
@@ -102,449 +100,80 @@ end)
 H.S = S
 local function save() pcall(function() writefile(CFG, Http:JSONEncode(S)) end) end
 
------------------------------------------------------------------ UI library (glass)
-local C = {}
-local PRESETS = {
-	{name = "Redrose Glass", bg = "140E10", side = "1E1418", card = "2A1B20", stroke = "54323C", text = "F5ECEE", muted = "AA9098", primary = "E11D48", secondary = "FB7185"},
-	{name = "Claude Glass", bg = "141311", side = "1E1C1A", card = "2A2724", stroke = "4A453F", text = "F2EEE6", muted = "9A948A", primary = "D97757", secondary = "F2B880"},
-	{name = "Discord", bg = "1E1F22", side = "2B2D31", card = "313338", stroke = "45474E", text = "F2F3F5", muted = "B5BAC1", primary = "5865F2", secondary = "EB459E"},
-	{name = "Netflix", bg = "0B0B0B", side = "141414", card = "1F1F1F", stroke = "363636", text = "FFFFFF", muted = "B3B3B3", primary = "E50914", secondary = "B81D24"},
-	{name = "Grok", bg = "000000", side = "0A0A0A", card = "151515", stroke = "2F2F2F", text = "FFFFFF", muted = "8B8B8B", primary = "E7E9EA", secondary = "6E6E6E"},
-}
-local THEME_FILE = "RedroseUI.json"
-local TH = {preset = "Redrose Glass", glass = 20}
-pcall(function() local t = Http:JSONDecode(readfile(THEME_FILE)) for k, v in pairs(t) do TH[k] = v end end)
-TH.glass = math.clamp(tonumber(TH.glass) or 20, 20, 45)
-local function presetOf(n) for _, p in ipairs(PRESETS) do if p.name == n then return p end end return PRESETS[1] end
-local function hex(h) local ok, c = pcall(Color3.fromHex, tostring(h or "")) return ok and c or nil end
-local function loadTheme()
-	local p = presetOf(TH.preset)
-	for _, k in ipairs({"bg", "side", "card", "stroke", "text", "muted"}) do C[k] = hex(p[k]) end
-	C.clay = hex(TH.primary) or hex(p.primary)
-	C.accent2 = hex(TH.secondary) or hex(p.secondary)
-	C.primary, C.secondary = C.clay, C.accent2
-end
-loadTheme()
-
-local WHITE = Color3.new(1, 1, 1)
-local function face(w) return Font.new("rbxasset://fonts/families/Montserrat.json", w or Enum.FontWeight.Regular) end
-local MED, SEMI, BOLD = Enum.FontWeight.Medium, Enum.FontWeight.SemiBold, Enum.FontWeight.Bold
-local themed, painters, grads, glassParts = {}, {}, {}, {}
-local function th(i, prop, role) themed[#themed + 1] = {i, prop, role} i[prop] = C[role] return i end
-local function painter(f) painters[#painters + 1] = f f() return f end
-local function accentGrad(parent, rot)
-	local g = inst("UIGradient", {Rotation = rot or 0, Color = ColorSequence.new(C.clay, C.accent2)}, parent)
-	grads[#grads + 1] = g
-	return g
-end
-local function glassy(i, extra)
-	glassParts[#glassParts + 1] = {i, extra or 0}
-	i.BackgroundTransparency = math.clamp(TH.glass / 100 + (extra or 0), 0, 0.95)
-	return i
+-- Load Rayfield UI
+local Rayfield
+local okRF, resRF = pcall(function()
+	return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+end)
+if okRF and type(resRF) == "table" then
+	Rayfield = resRF
+else
+	warn("[RedroseHUB] Rayfield gagal dimuat: " .. tostring(resRF))
+	return
 end
 
-local Gui = inst("ScreenGui", {Name = "RRUI" .. math.random(1e5, 1e6), ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50}, HUI)
-H.insts[#H.insts + 1] = Gui
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHUB · Find The Anomaly",
+	Icon = 0,
+	LoadingTitle = "RedroseHUB",
+	LoadingSubtitle = "by RedroseGG · Full Detector",
+	Theme = "Default",
+	DisableRayfieldPrompts = true,
+	DisableBuildWarnings = true,
+	ConfigurationSaving = {Enabled = false},
+	KeySystem = false,
+})
 
-local function corner(p, r) inst("UICorner", {CornerRadius = r == "pill" and UDim.new(1, 0) or UDim.new(0, r or 8)}, p) end
-local function rim(p, t) return inst("UIStroke", {Color = WHITE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = t or 0.8}, p) end
-local function liquid(p, strong)
-	p.BackgroundColor3 = WHITE
-	glassy(p, strong and 0.74 or 0.82)
-	local s = inst("UIStroke", {Color = WHITE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 0}, p)
-	inst("UIGradient", {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.3), NumberSequenceKeypoint.new(0.2, 0.72), NumberSequenceKeypoint.new(0.5, 0.86), NumberSequenceKeypoint.new(0.8, 0.72), NumberSequenceKeypoint.new(1, 0.3)})}, s)
-	local sheen = inst("UIGradient", {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 0.45)})}, p)
-	local shine = inst("Frame", {BackgroundColor3 = WHITE, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 1), Size = UDim2.new(1, -18, 0, 1), BackgroundTransparency = 0.45, ZIndex = p.ZIndex}, p)
-	inst("UIGradient", {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, 0.3), NumberSequenceKeypoint.new(0.7, 0.3), NumberSequenceKeypoint.new(1, 1)})}, shine)
-	return s, shine, sheen
-end
-local function tween(i, t, props, style, dir)
-	local tw = TS:Create(i, TweenInfo.new(t, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), props)
-	tw:Play()
-	return tw
-end
-local function pressable(b)
-	local sc = inst("UIScale", {}, b)
-	b.MouseButton1Down:Connect(function() tween(sc, 0.08, {Scale = 0.96}) end)
-	b.MouseButton1Up:Connect(function() tween(sc, 0.25, {Scale = 1}, Enum.EasingStyle.Back) end)
-	b.MouseLeave:Connect(function() tween(sc, 0.2, {Scale = 1}) end)
-end
-local function divider(parent, pos, size, vertical)
-	local d = inst("Frame", {BackgroundColor3 = WHITE, BorderSizePixel = 0, Position = pos, Size = size, BackgroundTransparency = 0.55}, parent)
-	inst("UIGradient", {Rotation = vertical and 90 or 0, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.35), NumberSequenceKeypoint.new(1, 1)})}, d)
-	return d
-end
-local function dragify(handle, frame)
-	local drag, start, pos
-	handle.InputBegan:Connect(function(i)
+-- Floating 🌹 toggle button for mobile / Delta
+local FloatGui = inst("ScreenGui", {Name = "RedroseFloat_FTA", ResetOnSpawn = false, DisplayOrder = 999}, HUI)
+H.insts[#H.insts + 1] = FloatGui
+local FloatBtn = inst("TextButton", {
+	Text = "🌹",
+	Size = UDim2.fromOffset(48, 48),
+	Position = UDim2.new(0, 14, 0.5, -24),
+	BackgroundColor3 = Color3.fromRGB(28, 18, 22),
+	TextColor3 = Color3.fromRGB(255, 255, 255),
+	TextSize = 24,
+	Font = Enum.Font.GothamBold,
+	Active = true,
+}, FloatGui)
+inst("UICorner", {CornerRadius = UDim.new(1, 0)}, FloatBtn)
+inst("UIStroke", {Color = Color3.fromRGB(225, 29, 72), Thickness = 2}, FloatBtn)
+do
+	local drag, start, origin, moved
+	FloatBtn.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			drag, start, pos = true, i.Position, frame.Position
+			drag, moved, start, origin = true, false, i.Position, FloatBtn.Position
 		end
 	end)
 	conn(UIS.InputChanged, function(i)
 		if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
 			local d = i.Position - start
-			frame.Position = UDim2.new(pos.X.Scale, pos.X.Offset + d.X, pos.Y.Scale, pos.Y.Offset + d.Y)
+			if d.Magnitude > 6 then moved = true end
+			FloatBtn.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
 		end
 	end)
 	conn(UIS.InputEnded, function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end
 	end)
-end
-
-local Win = inst("Frame", {Size = UDim2.fromOffset(620, 430), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), BorderSizePixel = 0, Active = true, BackgroundColor3 = WHITE}, Gui)
-glassy(Win) corner(Win, 12) rim(Win, 0.72)
-local winGrad = inst("UIGradient", {Rotation = 90}, Win)
-painter(function() winGrad.Color = ColorSequence.new({ColorSequenceKeypoint.new(0, C.bg:Lerp(WHITE, 0.2)), ColorSequenceKeypoint.new(0.45, C.bg:Lerp(WHITE, 0.07)), ColorSequenceKeypoint.new(1, C.bg)}) end)
-
-local Shadow = inst("ImageLabel", {Image = "rbxassetid://6015897843", ImageColor3 = Color3.new(0, 0, 0), ImageTransparency = 0.78, BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450), ZIndex = 0}, Gui)
-do
-	local function syncShadow()
-		Shadow.Visible = Win.Visible
-		Shadow.Position = UDim2.fromOffset(Win.AbsolutePosition.X - 22, Win.AbsolutePosition.Y - 14)
-		Shadow.Size = UDim2.fromOffset(Win.AbsoluteSize.X + 44, Win.AbsoluteSize.Y + 44)
-	end
-	for _, p in ipairs({"AbsolutePosition", "AbsoluteSize", "Visible"}) do conn(Win:GetPropertyChangedSignal(p), syncShadow) end
-	task.defer(syncShadow)
-end
-
-local Top = inst("Frame", {Size = UDim2.new(1, 0, 0, 70), BackgroundTransparency = 1}, Win)
-th(inst("TextLabel", {Text = "RedroseHUB | Find The Anomaly", FontFace = face(BOLD), TextSize = 18, BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 30), Size = UDim2.new(0, 360, 0, 26), TextXAlignment = Enum.TextXAlignment.Left}, Top), "TextColor3", "text")
-th(inst("TextLabel", {Text = UIS.KeyboardEnabled and "RightShift to hide · F6 pauses" or "Tap 🌹 to show/hide", FontFace = face(MED), TextSize = 11, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -20, 0, 30), Size = UDim2.new(0, 240, 0, 26), TextXAlignment = Enum.TextXAlignment.Right}, Top), "TextColor3", "muted")
-
-local WS = {parts = {}, sizes = {normal = Vector2.new(620, 430), big = Vector2.new(780, 540)}, mode = "normal", min = false, fit = 1, anim = false}
-WS.parts[1] = divider(Win, UDim2.fromOffset(20, 66), UDim2.new(1, -40, 0, 1))
-local fit = inst("UIScale", {}, Win)
-local function refit()
-	local v = workspace.CurrentCamera.ViewportSize
-	local sz = WS.sizes[WS.mode]
-	WS.fit = math.clamp(math.min((v.Y - 80) / sz.Y, (v.X - 20) / sz.X), 0.45, 1)
-	if not WS.anim then fit.Scale = WS.fit end
-end
-refit()
-conn(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), refit)
-dragify(Top, Win)
-
-do
-	th(inst("TextLabel", {RichText = true, FontFace = face(MED), TextSize = 11, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0),
-		Text = '<font color="#FF5F57">●</font> hide <font color="#FEBC2E">●</font> fold <font color="#28C840">●</font> bigger',
-		Position = UDim2.new(1, -20, 0, 8), Size = UDim2.new(0, 240, 0, 22), TextXAlignment = Enum.TextXAlignment.Right}, Top), "TextColor3", "muted")
-	local dots, marks = {}, {}
-	for i, col in ipairs({Color3.fromRGB(255, 95, 87), Color3.fromRGB(254, 188, 46), Color3.fromRGB(40, 200, 64)}) do
-		local d = inst("TextButton", {Text = "", AutoButtonColor = false, BackgroundColor3 = col, BorderSizePixel = 0, Position = UDim2.fromOffset(16 + (i - 1) * 18, 14), Size = UDim2.fromOffset(12, 12)}, Top)
-		corner(d, "pill")
-		marks[i] = inst("TextLabel", {Text = ({"×", "–", "+"})[i], FontFace = face(BOLD), TextSize = 11, TextColor3 = Color3.new(0, 0, 0), TextTransparency = 1, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(0, -1)}, d)
-		pressable(d) dots[i] = d
-	end
-	local over = 0
-	local function showMarks(on) for _, m in ipairs(marks) do tween(m, 0.15, {TextTransparency = on and 0.45 or 1}) end end
-	for _, d in ipairs(dots) do
-		d.MouseEnter:Connect(function() over += 1 showMarks(true) end)
-		d.MouseLeave:Connect(function() over = math.max(0, over - 1) task.delay(0.05, function() if over == 0 then showMarks(false) end end) end)
-	end
-	local function setParts(on) for _, o in ipairs(WS.parts) do o.Visible = on end end
-	local function resizeTo(size, keepTop)
-		local old = Win.AbsoluteSize / math.max(fit.Scale, 0.01)
-		local shift = keepTop and (size.Y - old.Y) / 2 * fit.Scale or 0
-		tween(Win, 0.35, {Size = UDim2.fromOffset(size.X, size.Y), Position = Win.Position + UDim2.fromOffset(0, shift)})
-	end
-	dots[1].Activated:Connect(function() Win.Visible = false end)
-	dots[2].Activated:Connect(function()
-		WS.min = not WS.min
-		local full = WS.sizes[WS.mode]
-		if WS.min then setParts(false) resizeTo(Vector2.new(full.X, 64), true)
-		else resizeTo(full, true) task.delay(0.22, function() if not WS.min then setParts(true) end end) end
-	end)
-	dots[3].Activated:Connect(function()
-		WS.mode = WS.mode == "normal" and "big" or "normal"
-		refit()
-		if WS.min then WS.min = false task.delay(0.22, function() if not WS.min then setParts(true) end end) end
-		resizeTo(WS.sizes[WS.mode], false) tween(fit, 0.35, {Scale = WS.fit})
+	FloatBtn.MouseButton1Click:Connect(function()
+		if moved then return end
+		pcall(function() Rayfield:Toggle() end)
 	end)
 end
 
-do
-	local function openAnim()
-		local pos = Win.Position
-		WS.anim = true fit.Scale = WS.fit * 0.92 Win.Position = pos + UDim2.fromOffset(0, 14)
-		tween(fit, 0.32, {Scale = WS.fit}, Enum.EasingStyle.Back)
-		tween(Win, 0.32, {Position = pos}).Completed:Connect(function() WS.anim = false end)
-	end
-	local ignoreVis = 0
-	local function setVis(v) if Win.Visible ~= v then ignoreVis += 1 Win.Visible = v end end
-	conn(Win:GetPropertyChangedSignal("Visible"), function()
-		if ignoreVis > 0 then ignoreVis -= 1 return end
-		if WS.anim then return end
-		if Win.Visible then openAnim() return end
-		WS.anim = true setVis(true)
-		local pos = Win.Position
-		tween(fit, 0.16, {Scale = WS.fit * 0.92}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-		tween(Win, 0.16, {Position = pos + UDim2.fromOffset(0, 14)}, Enum.EasingStyle.Quad, Enum.EasingDirection.In).Completed:Connect(function()
-			setVis(false) Win.Position, fit.Scale = pos, WS.fit WS.anim = false
-		end)
-	end)
-	task.defer(openAnim)
-end
-
--- Draggable 🌹 floating toggle button (always visible on mobile/touch; also usable on desktop)
-local Tog = th(inst("TextButton", {Text = "🌹", FontFace = face(SEMI), TextSize = 24, AutoButtonColor = false,
-	Position = UDim2.new(0, 14, 0.5, -26), Size = UDim2.fromOffset(48, 48), Visible = true}, Gui), "TextColor3", "text")
-corner(Tog, "pill") liquid(Tog, true) pressable(Tog)
-local togGlow = inst("UIStroke", {Color = C.clay, Thickness = 2, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, Tog)
-themed[#themed + 1] = {togGlow, "Color", "clay"}
-conn(Win:GetPropertyChangedSignal("Visible"), function() tween(togGlow, 0.3, {Transparency = Win.Visible and 1 or 0.3}) end)
-dragify(Tog, Tog)
-local togAt
-Tog.InputBegan:Connect(function() togAt = Tog.AbsolutePosition end)
-Tog.Activated:Connect(function() if togAt and (Tog.AbsolutePosition - togAt).Magnitude > 6 then return end Win.Visible = not Win.Visible end)
-H.Tog = Tog
-
-local Side = inst("ScrollingFrame", {Position = UDim2.fromOffset(0, 76), Size = UDim2.new(0, 164, 1, -150), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y}, Win)
-th(Side, "ScrollBarImageColor3", "stroke")
-inst("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, Side)
-inst("UIPadding", {PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6)}, Side)
-th(inst("TextLabel", {Text = "MENU", FontFace = face(MED), TextSize = 11, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = -1, TextXAlignment = Enum.TextXAlignment.Left}, Side), "TextColor3", "muted").TextTransparency = 0.1
-WS.parts[#WS.parts + 1] = Side
-WS.parts[#WS.parts + 1] = divider(Win, UDim2.fromOffset(170, 80), UDim2.new(0, 1, 1, -96), true)
-WS.parts[#WS.parts + 1] = divider(Win, UDim2.new(0, 20, 1, -70), UDim2.fromOffset(130, 1))
-
--- Privacy-safe profile card (hides real username)
-do
-	local Acc = inst("Frame", {Position = UDim2.new(0, 16, 1, -62), Size = UDim2.fromOffset(150, 48), BackgroundTransparency = 1}, Win)
-	WS.parts[#WS.parts + 1] = Acc
-	local av = inst("Frame", {BackgroundColor3 = C.clay, BackgroundTransparency = 0.25, Size = UDim2.fromOffset(38, 38), Position = UDim2.fromOffset(0, 5)}, Acc)
-	corner(av, "pill") rim(av, 0.35)
-	inst("TextLabel", {Text = "🌹", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, TextSize = 20}, av)
-	th(inst("TextLabel", {Text = "Roses", FontFace = face(SEMI), TextSize = 13, BackgroundTransparency = 1, Position = UDim2.fromOffset(48, 7), Size = UDim2.new(1, -50, 0, 18), TextXAlignment = Enum.TextXAlignment.Left}, Acc), "TextColor3", "text")
-	th(inst("TextLabel", {Text = "@RedroseHUB", FontFace = face(), TextSize = 10, BackgroundTransparency = 1, Position = UDim2.fromOffset(48, 25), Size = UDim2.new(1, -50, 0, 14), TextXAlignment = Enum.TextXAlignment.Left}, Acc), "TextColor3", "muted")
-end
-
-local Pages = inst("Frame", {Position = UDim2.fromOffset(184, 80), Size = UDim2.new(1, -198, 1, -94), BackgroundTransparency = 1}, Win)
-WS.parts[#WS.parts + 1] = Pages
-local UI = {refresh = {}, el = {}, repaint = {}}
-local tabs = {}
-local function paintTabs()
-	for _, o in ipairs(tabs) do
-		local on = o.page.Visible
-		o.btn.TextColor3 = on and C.text or C.muted
-		o.btn.FontFace = face(on and SEMI or MED)
-		o.bar.Visible = on o.chev.Visible = on
-	end
-end
-function UI.tab(name, order)
-	local btn = inst("TextButton", {Text = name, FontFace = face(MED), TextSize = 13, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), AutoButtonColor = false, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = order or #tabs + 1}, Side)
-	inst("UIPadding", {PaddingLeft = UDim.new(0, 8)}, btn)
-	local bar = inst("Frame", {BackgroundColor3 = WHITE, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -14, 0.5, 0), Size = UDim2.fromOffset(3, 22), Visible = false}, btn)
-	accentGrad(bar, 90)
-	local chev = th(inst("TextLabel", {Text = "›", FontFace = face(SEMI), TextSize = 18, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, -1), Size = UDim2.fromOffset(16, 20), Visible = false}, btn), "TextColor3", "text")
-	local page = inst("ScrollingFrame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false}, Pages)
-	th(page, "ScrollBarImageColor3", "stroke")
-	inst("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, page)
-	inst("UIPadding", {PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 9), PaddingBottom = UDim.new(0, 8), PaddingTop = UDim.new(0, 3)}, page)
-	local t = setmetatable({page = page, btn = btn, bar = bar, chev = chev, n = 0}, {__index = UI.el})
-	local function select()
-		if page.Visible then return end
-		for _, o in ipairs(tabs) do o.page.Visible = false end
-		page.Visible = true paintTabs()
-		page.Position = UDim2.fromOffset(0, 12) tween(page, 0.35, {Position = UDim2.new()})
-		bar.Size = UDim2.fromOffset(3, 0) tween(bar, 0.3, {Size = UDim2.fromOffset(3, 22)}, Enum.EasingStyle.Back)
-		chev.Position = UDim2.new(1, -8, 0.5, -1) tween(chev, 0.3, {Position = UDim2.new(1, 0, 0.5, -1)})
-	end
-	btn.MouseButton1Click:Connect(select)
-	btn.MouseEnter:Connect(function() if not page.Visible then tween(btn, 0.15, {TextColor3 = C.text}) end end)
-	btn.MouseLeave:Connect(function() if not page.Visible then tween(btn, 0.2, {TextColor3 = C.muted}) end end)
-	tabs[#tabs + 1] = t
-	if #tabs == 1 then select() else paintTabs() end
-	return t
-end
-
-local function card(f)
-	f.BackgroundColor3 = WHITE glassy(f, 0.22) corner(f, 14) rim(f, 0.9)
-	local g = inst("UIGradient", {Rotation = 0}, f)
-	painter(function() g.Color = ColorSequence.new(C.card:Lerp(C.clay, 0.16), C.card) end)
-	f.MouseEnter:Connect(function() tween(f, 0.18, {BackgroundTransparency = math.clamp(TH.glass / 100 + 0.14, 0, 0.95)}) end)
-	f.MouseLeave:Connect(function() tween(f, 0.25, {BackgroundTransparency = math.clamp(TH.glass / 100 + 0.22, 0, 0.95)}) end)
-	return f
-end
-local function row(t, h) t.n += 1 return card(inst("Frame", {Size = UDim2.new(1, 0, 0, h or 40), BorderSizePixel = 0, LayoutOrder = t.n}, t.page)) end
-local function lbl(parent, text, rightPad)
-	return th(inst("TextLabel", {Text = text, FontFace = face(MED), TextSize = 13, BackgroundTransparency = 1, TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -(rightPad or 32), 1, 0), TextXAlignment = Enum.TextXAlignment.Left}, parent), "TextColor3", "text")
-end
-function UI.el:section(text)
-	self.n += 1
-	local l = th(inst("TextLabel", {Text = string.upper(text), FontFace = face(MED), TextSize = 11, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = self.n}, self.page), "TextColor3", "muted")
-	inst("UIPadding", {PaddingLeft = UDim.new(0, 4), PaddingTop = UDim.new(0, 8)}, l)
-end
-local function desc(f, l, text, rightPad)
-	if not text then return end
-	l.Position, l.Size = UDim2.fromOffset(16, 7), UDim2.new(1, -rightPad, 0, 18)
-	th(inst("TextLabel", {Text = text, FontFace = face(), TextSize = 11, BackgroundTransparency = 1, TextWrapped = true, Position = UDim2.fromOffset(16, 26), Size = UDim2.new(1, -rightPad, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top}, f), "TextColor3", "muted")
-	f.AutomaticSize = Enum.AutomaticSize.Y inst("UIPadding", {PaddingBottom = UDim.new(0, 10)}, f)
-end
-function UI.el:toggle(text, key, cb, d)
-	local f = row(self, d and 58) desc(f, lbl(f, text, 78), d, 78)
-	local sw = inst("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(42, 24), BorderSizePixel = 0}, f)
-	if d then sw.AnchorPoint, sw.Position = Vector2.new(1, 0), UDim2.new(1, -16, 0, 9) end
-	corner(sw, "pill")
-	local edge, shine, sheen = liquid(sw)
-	local g = accentGrad(sw, 0)
-	local glow = inst("UIStroke", {Color = C.clay, Thickness = 3, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, sw)
-	themed[#themed + 1] = {glow, "Color", "clay"}
-	local knob = inst("Frame", {AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(18, 18), Position = UDim2.new(0, 3, 0.5, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 2}, sw)
-	corner(knob, "pill")
-	local first = true
-	local function paint()
-		local on = S[key]
-		sheen.Enabled, g.Enabled, edge.Enabled, shine.Visible = not on, on, not on, not on
-		local t = first and 0 or 0.22
-		tween(sw, t, {BackgroundTransparency = on and 0 or math.clamp(TH.glass / 100 + 0.82, 0, 0.95)})
-		tween(glow, t + 0.1, {Transparency = on and 0.6 or 1})
-		if not first then tween(knob, 0.1, {Size = UDim2.fromOffset(24, 18)}).Completed:Connect(function() tween(knob, 0.18, {Size = UDim2.fromOffset(18, 18)}) end) end
-		tween(knob, t + 0.06, {Position = on and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)})
-		first = false
-	end
-	inst("TextButton", {Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1)}, f).MouseButton1Click:Connect(function()
-		S[key] = not S[key] paint() if cb then cb(S[key]) end
-	end)
-	paint()
-	UI.refresh[#UI.refresh + 1] = function() paint() if cb then cb(S[key]) end end
-	UI.repaint[#UI.repaint + 1] = paint
-end
-function UI.el:slider(text, key, min, max, step, cb, d, store)
-	store = store or S
-	local dy = d and 26 or 0
-	local f = row(self, 56 + dy)
-	local l = lbl(f, text) l.Size = UDim2.new(1, -32, 0, 32) desc(f, l, d, 100)
-	local val = th(inst("TextLabel", {FontFace = face(SEMI), TextSize = 13, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 0), Size = UDim2.fromOffset(80, 32), TextXAlignment = Enum.TextXAlignment.Right}, f), "TextColor3", "text")
-	local bar = inst("Frame", {Position = UDim2.new(0, 16, 0, 38 + dy), Size = UDim2.new(1, -32, 0, 4), BackgroundColor3 = WHITE, BackgroundTransparency = 0.86, BorderSizePixel = 0}, f)
-	corner(bar, "pill")
-	local fill = inst("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0}, bar)
-	corner(fill, "pill") accentGrad(fill, 0)
-	local knob = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = WHITE, BorderSizePixel = 0}, fill)
-	corner(knob, "pill")
-	themed[#themed + 1] = {inst("UIStroke", {Color = C.clay, Thickness = 3, Transparency = 0.55}, knob), "Color", "clay"}
-	local hit = inst("TextButton", {Text = "", BackgroundTransparency = 1, Position = UDim2.new(0, 8, 0, 28 + dy), Size = UDim2.new(1, -16, 0, 22)}, f)
-	local function paint() fill.Size = UDim2.fromScale(math.clamp((store[key] - min) / (max - min), 0, 1), 1) val.Text = tostring(store[key]) end
-	local dragging = false
-	local function set(x)
-		local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
-		local v = math.floor((min + (max - min) * a) / step + 0.5) * step
-		if step < 1 then v = tonumber(string.format("%.2f", v)) end
-		store[key] = v paint() if cb then cb(v) end
-	end
-	hit.MouseButton1Down:Connect(function(x) dragging = true set(x) end)
-	conn(UIS.InputChanged, function(i) if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then set(i.Position.X) end end)
-	conn(UIS.InputEnded, function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end end)
-	paint() UI.refresh[#UI.refresh + 1] = paint return paint
-end
-function UI.el:choice(text, key, opts, cb, d, store)
-	store = store or S
-	local f = row(self, d and 58)
-	local name = lbl(f, text, 156) desc(f, name, d, 156)
-	local b = th(inst("TextButton", {FontFace = face(MED), TextSize = 12, AnchorPoint = Vector2.new(1, 0.5), TextTruncate = Enum.TextTruncate.AtEnd, Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(132, 26), AutoButtonColor = false}, f), "TextColor3", "text")
-	if d then b.AnchorPoint, b.Position = Vector2.new(1, 0), UDim2.new(1, -14, 0, 8) end
-	inst("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, b)
-	corner(b, "pill") local _, shine = liquid(b) pressable(b) shine.Size = UDim2.new(1, 2, 0, 1)
-	local TextS = game:GetService("TextService")
-	local function fit()
-		local ok, sz = pcall(TextS.GetTextSize, TextS, b.Text, 12, Enum.Font.GothamMedium, Vector2.new(2000, 26))
-		local maxW = f.AbsoluteSize.X > 0 and math.floor(f.AbsoluteSize.X * 0.6) or 260
-		local w = math.clamp((ok and sz.X or 110) + 28, 132, math.max(132, maxW))
-		b.Size = UDim2.fromOffset(w, 26) name.Size = UDim2.new(1, -(w + 30), name.Size.Y.Scale, name.Size.Y.Offset)
-	end
-	f:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	local function paint() b.Text = tostring(store[key]) .. " ›" fit() end
-	b.MouseButton1Click:Connect(function()
-		local i = table.find(opts, store[key]) or 0
-		store[key] = opts[i % #opts + 1] paint() if cb then cb(store[key]) end
-	end)
-	paint() UI.refresh[#UI.refresh + 1] = paint return paint
-end
-function UI.el:button(text, fn, d)
-	self.n += 1
-	local b = th(inst("TextButton", {Text = d and (text .. "\n<font size=\"11\" transparency=\"0.4\">" .. d:gsub("<(%s)", "&lt;%1") .. "</font>") or text, RichText = true, FontFace = face(SEMI), TextSize = 13, Size = UDim2.new(1, 0, 0, d and 50 or 38), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, AutoButtonColor = false, LayoutOrder = self.n}, self.page), "TextColor3", "text")
-	inst("UIPadding", {PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 18)}, b)
-	corner(b, "pill") local _, shine = liquid(b, true) pressable(b)
-	shine.Position, shine.Size = UDim2.new(0.5, 0, 0, -7), UDim2.new(1, 18, 0, 1)
-	b.MouseEnter:Connect(function() tween(b, 0.18, {BackgroundTransparency = math.clamp(TH.glass / 100 + 0.62, 0, 0.95)}) end)
-	b.MouseLeave:Connect(function() tween(b, 0.25, {BackgroundTransparency = math.clamp(TH.glass / 100 + 0.74, 0, 0.95)}) end)
-	b.MouseButton1Click:Connect(function() task.spawn(fn) end)
-	return b
-end
-function UI.el:input(text, placeholder, cb)
-	local f = row(self) lbl(f, text)
-	local box = th(th(inst("TextBox", {PlaceholderText = placeholder, Text = "", FontFace = face(MED), TextSize = 12, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(170, 26), ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd}, f), "TextColor3", "text"), "PlaceholderColor3", "muted")
-	corner(box, "pill") liquid(box)
-	box.FocusLost:Connect(function(enter) if cb then cb(box.Text, enter) end end)
-	return box
-end
-function UI.el:label(text)
-	self.n += 1
-	local f = card(inst("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0, LayoutOrder = self.n}, self.page))
-	inst("UIPadding", {PaddingTop = UDim.new(0, 11), PaddingBottom = UDim.new(0, 11), PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16)}, f)
-	local l = th(inst("TextLabel", {Text = text, RichText = true, FontFace = face(), TextSize = 13, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, LineHeight = 1.2}, f), "TextColor3", "text")
-	return function(s) l.Text = s end
-end
-
-local Toasts = inst("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 70), Size = UDim2.fromOffset(420, 500), BackgroundTransparency = 1}, Gui)
-inst("UIListLayout", {Padding = UDim.new(0, 10), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder}, Toasts)
-local toastN = 0
-local function toastCard(title, text, col)
-	toastN += 1
-	local holder = inst("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = -toastN}, Toasts)
-	local f = inst("Frame", {Size = UDim2.new(1, 0, 0, 0), Position = UDim2.fromOffset(0, -20), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = WHITE, BackgroundTransparency = 1, BorderSizePixel = 0}, holder)
-	corner(f, 18) local st = rim(f, 0.82)
-	inst("UIGradient", {Rotation = 90, Color = ColorSequence.new(C.bg:Lerp(WHITE, 0.14), C.bg)}, f)
-	inst("UIPadding", {PaddingTop = UDim.new(0, 13), PaddingBottom = UDim.new(0, 14), PaddingLeft = UDim.new(0, 44), PaddingRight = UDim.new(0, 18)}, f)
-	local dot = inst("Frame", {Size = UDim2.fromOffset(10, 10), Position = UDim2.fromOffset(-26, 5), BackgroundColor3 = col or C.clay, BorderSizePixel = 0}, f)
-	corner(dot, "pill") inst("UIStroke", {Color = col or C.clay, Thickness = 3, Transparency = 0.6}, dot)
-	local l = inst("TextLabel", {Text = "<b>" .. title .. "</b>\n" .. text, RichText = true, FontFace = face(), TextSize = 15, LineHeight = 1.1, TextColor3 = C.text, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left}, f)
-	tween(f, 0.4, {Position = UDim2.new(), BackgroundTransparency = math.clamp(TH.glass / 100, 0, 0.6)}, Enum.EasingStyle.Back)
-	local closed = false
-	local function close()
-		if closed then return end closed = true
-		tween(f, 0.3, {Position = UDim2.fromOffset(0, -20), BackgroundTransparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-		for _, x in ipairs(f:GetDescendants()) do
-			if x:IsA("TextLabel") then tween(x, 0.25, {TextTransparency = 1}) elseif x:IsA("UIStroke") then tween(x, 0.25, {Transparency = 1}) elseif x:IsA("Frame") then tween(x, 0.25, {BackgroundTransparency = 1}) end
-		end
-		task.delay(0.35, function() if holder.Parent then holder:Destroy() end end)
-	end
-	return l, close, st
-end
-local function notify(title, text, col)
+local function notify(title, text)
 	if not S.Notify then return end
-	local _, close = toastCard(title, text, col)
-	task.delay(5, close)
+	pcall(function()
+		Rayfield:Notify({Title = tostring(title), Content = tostring(text), Duration = 4.5})
+	end)
 end
 
-local function applyTheme()
-	loadTheme()
-	for _, t in ipairs(themed) do pcall(function() t[1][t[2]] = C[t[3]] end) end
-	for _, g in ipairs(grads) do g.Color = ColorSequence.new(C.clay, C.accent2) end
-	for _, gp in ipairs(glassParts) do gp[1].BackgroundTransparency = math.clamp(TH.glass / 100 + gp[2], 0, 0.95) end
-	for _, f in ipairs(painters) do pcall(f) end
-	paintTabs()
-	for _, f in ipairs(UI.repaint) do pcall(f) end
-	pcall(function() writefile(THEME_FILE, Http:JSONEncode(TH)) end)
-end
-H.applyTheme = applyTheme
-task.defer(function()
-	local T = UI.tab("Theme", 999)
-	T:section("Preset")
-	local names = {} for _, p in ipairs(PRESETS) do names[#names + 1] = p.name end
-	local repaintPickers = {}
-	T:choice("Theme", "preset", names, function() TH.primary, TH.secondary = nil, nil applyTheme() for _, f in ipairs(repaintPickers) do f() end end, nil, TH)
-	T:slider("Glass (transparency %)", "glass", 20, 45, 1, function() applyTheme() end, nil, TH)
-	T:button("Reset to preset colours", function() TH.primary, TH.secondary = nil, nil applyTheme() for _, f in ipairs(repaintPickers) do f() end end)
-	paintTabs()
-end)
-
------------------------------------------------------------------ HubBody
 local function HubBody()
 	local Remotes = RS:WaitForChild("Remotes")
 	local function fire(n, ...) local r = Remotes:FindFirstChild(n) if r and r:IsA("RemoteEvent") then r:FireServer(...) end end
 	local function A(k, d) local v = LP:GetAttribute(k) if v == nil then return d end return v end
-	local GREEN, RED, ORANGE, GOLD, YELLOW, PURPLE, GRAY = Color3.fromRGB(110, 220, 140), Color3.fromRGB(255, 80, 80), Color3.fromRGB(255, 165, 70), Color3.fromRGB(255, 205, 90), Color3.fromRGB(255, 240, 60), Color3.fromRGB(190, 130, 255), Color3.fromRGB(230, 230, 230)
+	local GREEN, RED, ORANGE, GOLD, YELLOW, PURPLE, WHITE = Color3.fromRGB(110, 220, 140), Color3.fromRGB(255, 80, 80), Color3.fromRGB(255, 165, 70), Color3.fromRGB(255, 205, 90), Color3.fromRGB(255, 240, 60), Color3.fromRGB(190, 130, 255), Color3.fromRGB(230, 230, 230)
 	local LOBBIES = {[104950695908342] = true, [100215606043861] = true}
 	local inLobby = LOBBIES[game.PlaceId] == true
 	local function root() local c = LP.Character return c and c:FindFirstChild("HumanoidRootPart") end
@@ -579,6 +208,7 @@ local function HubBody()
 	local run = {event = "Off", wagon = 0, watchAt = os.clock(), t0 = nil, coins0 = A("Coins", 0), radioUsed = false, scanning = false, shotAt = 0}
 	H.run = run
 
+	----------------------------------------------------------------- full tell detector (restored)
 	local sus = {}
 	H.sus = sus
 	local function jointName(n)
@@ -587,7 +217,16 @@ local function HubBody()
 	end
 	local BL = {file = "RedroseFTA_Baseline.json", d = {}}
 	local function r3(v) return math.round(v * 1000) / 1000 end
-	pcall(function() local t = Http:JSONDecode(readfile(BL.file)) if type(t) == "table" then BL.d = t end end)
+	pcall(function()
+		local t = Http:JSONDecode(readfile(BL.file))
+		if type(t) == "table" then BL.d = t end
+	end)
+	for _, b in pairs(BL.d) do
+		if type(b) == "table" and b.hi then
+			while #b.hi > 30 do table.remove(b.hi, 1) table.remove(b.lo, 1) end
+			for i = 1, #b.hi do b.hi[i], b.lo[i] = r3(b.hi[i]), r3(b.lo[i]) end
+		end
+	end
 	H.BL = BL
 	local function prop(p) return (p:gsub("_.*", "")) end
 	BL.kind = {
@@ -699,6 +338,12 @@ local function HubBody()
 		if id then return "img:avatar:" .. (tonumber(id) == LP.UserId and "self" or "other") end
 		return t
 	end
+	do
+		local moved = {}
+		for t in pairs(learn.tok) do local a = anonTok(t) if a ~= t then moved[t] = a end end
+		for t, a in pairs(moved) do local v, e = learn.tok[t], learn.tok[a] or {0, 0} learn.tok[t] = nil learn.tok[a] = {e[1] + v[1], e[2] + v[2]} end
+		if next(moved) then saveLearn() end
+	end
 	local function addPairs(dst, src, fix) for k, v in pairs(src or {}) do k = fix and fix(k) or k local e = dst[k] or {0, 0} dst[k] = {e[1] + (tonumber(v[1]) or 0), e[2] + (tonumber(v[2]) or 0)} end end
 	function H.mergeTrained(t, tag)
 		if type(t) ~= "table" or type(t.learn) ~= "table" or type(t.baseline) ~= "table" then return false end
@@ -721,7 +366,15 @@ local function HubBody()
 		saveLearn() BL.dirty = true BL.flush()
 		return true
 	end
-
+	local SEED_URL = "https://pastefy.app/FgflkolD/raw"
+	task.spawn(function()
+		local ok, body = pcall(game.HttpGet, game, SEED_URL .. "?t=" .. os.time())
+		local ok2, t = pcall(Http.JSONDecode, Http, ok and body or "")
+		if not (ok2 and type(t) == "table" and t.learn) or learn.seeded == (t.tag or "seed") then return end
+		if learn.np < (tonumber(t.learn.np) or 0) then
+			if H.mergeTrained(t, t.tag or "seed") then notify("RedroseHUB", "Loaded trained data from " .. tostring(t.learn.np) .. " anomalies") end
+		else learn.seeded = t.tag or "seed" saveLearn() end
+	end)
 	local function ruleTrust(key, idle)
 		if not S.Learn then return 1 end
 		local ki, ic = idle and learn.ki and learn.ki[tostring(idle) .. "|" .. key], idle and learn.idl and learn.idl[tostring(idle)]
@@ -750,6 +403,8 @@ local function HubBody()
 		if pos then add(pos, 1) learn.np = learn.np + 1 end
 		for _, s in ipairs(negs) do add(s, 2) learn.nn = learn.nn + 1 end
 		saveLearn()
+		local new = {} for _, w in ipairs(mutedRules()) do if not before[w] then new[#new + 1] = w end end
+		if #new > 0 then notify("Muted false alarms", table.concat(new, ", "):sub(1, 120)) end
 	end
 	local function bump(m, key, pts, why)
 		local s = sus[m]
@@ -757,7 +412,7 @@ local function HubBody()
 		if s and not s.dead then s.tok["k:" .. key] = true s.whys[key] = why end
 		if not s or s.dead or s.keys[key] or pts <= 0 then return end
 		s.keys[key] = true s.score = s.score + pts s.pts[key] = pts s.why = why
-		if pts >= 2 and ruleTrust(key, s.idle) >= 0.5 and S.Detect and S.TellNotify and not s.told then s.told = true notify("Tell spotted", why, RED) end
+		if pts >= 2 and ruleTrust(key, s.idle) >= 0.5 and S.Detect and S.TellNotify and not s.told then s.told = true notify("Tell spotted", why) end
 	end
 	function BL.check(m, s)
 		if run.event ~= "Off" or s.monster then return end
@@ -771,6 +426,8 @@ local function HubBody()
 				end
 			end
 		end
+		local set, n = BL.d["snd|" .. tostring(s.idle)], BL.d["#" .. tostring(s.idle)] or 0
+		if n >= 3 then for name in pairs(s.snd) do if not (set and set[name]) then bump(m, "snd:" .. name, 2, "Sound normal " .. tostring(s.idle) .. " passengers don't make (The Murmur)") end end end
 	end
 	local function unwatch(m) local s = sus[m] if not s then return end for _, c in ipairs(s.cons) do pcall(c.Disconnect, c) end sus[m] = nil end
 	local BODY = {Head = true, UpperTorso = true, LowerTorso = true, LeftUpperArm = true, LeftLowerArm = true, LeftHand = true, RightUpperArm = true, RightLowerArm = true, RightHand = true, LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true, RightUpperLeg = true, RightLowerLeg = true, RightFoot = true}
@@ -798,6 +455,18 @@ local function HubBody()
 						return
 					end
 					BL.obs(s, "swing:" .. d.Name, deg) BL.obs(s, "c0off:" .. d.Name, off)
+					local tw = s.tw or {} s.tw = tw
+					local j = tw[d.Name] or {last = deg, dir = 0, flips = {}} tw[d.Name] = j
+					local dd = deg - j.last
+					if math.abs(dd) > 0.5 then
+						local dir = dd > 0 and 1 or -1
+						if j.dir ~= 0 and dir ~= j.dir then
+							local now = os.clock() table.insert(j.flips, now)
+							while j.flips[1] and now - j.flips[1] > 2 do table.remove(j.flips, 1) end
+							BL.obs(s, "flips:" .. d.Name, #j.flips)
+						end
+						j.dir, j.last = dir, deg
+					end
 				end)
 			elseif bodyPart(d, m) then
 				local sz, tr = d.Size, d.Transparency
@@ -808,6 +477,16 @@ local function HubBody()
 					elseif math.abs(d.Transparency - tr) > 0.3 then bump(m, "t" .. d.Name, 2, d.Name .. " fades") end
 				end)
 				c(d:GetPropertyChangedSignal("Color"), function() if m:GetAttribute("Idle") ~= "Dead" then bump(m, "colour", 3, "Changes colour") end end)
+			elseif d:IsA("Weld") then
+				local last = d.C0 local pn = (d.Part1 and d.Part1.Name) or d.Name
+				if d.Part1 then table.insert(s.props, d.Part1) end
+				c(d:GetPropertyChangedSignal("C0"), function()
+					if not s.settled then last = d.C0 return end
+					local _, ang = (last:Inverse() * d.C0):ToAxisAngle() last = d.C0
+					local now = os.clock() s.spin = s.spin or {} local sp = s.spin[pn] or {} s.spin[pn] = sp
+					table.insert(sp, {now, math.deg(ang)})
+					while sp[1] and now - sp[1][1] > 3 do table.remove(sp, 1) end
+				end)
 			elseif d:IsA("Sound") then
 				c(d.Played, function() if not s.dead and run.event == "Off" then s.snd[d.Name] = true s.tok["snd:" .. d.Name] = true if SURE_SND[d.Name] and not s.hit then s.sure = s.sure or SURE_SND[d.Name] bump(m, "sndsure", 5, SURE_SND[d.Name]) end end end)
 			end
@@ -826,7 +505,18 @@ local function HubBody()
 				end
 			end
 		end
-		sure() c(m.AttributeChanged, function(k) if SURE[k] then task.delay(0.4, sure) elseif k == "Idle" and m:GetAttribute("Idle") == "Dead" then s.dead = true s.deadAt = os.clock() end end)
+		sure()
+		c(m.AttributeChanged, function(k)
+			if SURE[k] then task.delay(0.4, sure)
+			elseif k == "Idle" and m:GetAttribute("Idle") == "Dead" then s.dead = true s.deadAt = os.clock()
+			elseif k == "Idle" then
+				local v = m:GetAttribute("Idle")
+				if v and v ~= "Dead" and not s.dead and s.idle and v ~= s.idle and run.event == "Off" then
+					s.sure = "Switched from " .. tostring(s.idle) .. " to " .. tostring(v) .. " (Idle Swap)"
+					bump(m, "swap", 5, s.sure)
+				end
+			end
+		end)
 		c(m.AncestryChanged, function() if not m:IsDescendantOf(workspace) then task.defer(unwatch, m) end end)
 		s.dead = m:GetAttribute("Idle") == "Dead"
 	end
@@ -866,13 +556,44 @@ local function HubBody()
 		return best, bs
 	end
 
-	-- Poll passengers & animations
+	-- Out of Body (SoulLeak) detector loop
 	loop(0.25, function()
+		if not S.Detect or run.event ~= "Off" then return end
+		local runs = workspace:FindFirstChild("Runs") if not runs then return end
+		for _, r in ipairs(runs:GetChildren()) do
+			for _, w in ipairs(r:GetChildren()) do
+				for _, c in ipairs(w:GetChildren()) do
+					local hd = c:IsA("Model") and c.Name ~= "Passengers" and not MONSTERS[c.Name] and c:FindFirstChild("Head")
+					if hd and hd:IsA("BasePart") and hd.Transparency > 0.05 and hd.Transparency < 1 then
+						local best, bd = nil, 3
+						for m, st in pairs(sus) do
+							local h = m.Parent and not st.dead and m:FindFirstChild("Head")
+							if h then local d = (h.Position - hd.Position).Magnitude if d < bd then best, bd = m, d end end
+						end
+						if best then sus[best].sure = sus[best].sure or "Something rises out of them (Out of Body)" bump(best, "soulleak", 5, sus[best].sure) end
+					end
+				end
+			end
+		end
+	end)
+
+	-- Animation & idle polling
+	loop(0.2, function()
 		if not S.Detect then return end
 		for _, m in ipairs(passengers()) do
 			watch(m)
 			local s = sus[m]
-			if s and not s.settled then s.settled = true end
+			if s and not s.settled then
+				local h = m:FindFirstChildOfClass("Humanoid") local an = h and h:FindFirstChildOfClass("Animator")
+				local tr for _, t in ipairs(an and an:GetPlayingAnimationTracks() or {}) do if t.Animation and IDLE_ANIM[t.Animation.AnimationId] then tr = t elseif not tr and t.Looped then tr = t end end
+				local done = s.monster or not tr or tr.Speed == 0 or tr.Length <= 0
+				if not done then
+					local p = tr.TimePosition
+					if s.lastTP then local dp = p - s.lastTP if dp < 0 then dp = dp + tr.Length end s.played = (s.played or 0) + dp end
+					s.lastTP = p done = (s.played or 0) >= tr.Length
+				end
+				if done then s.settled = true s.f, s.swing, s.tw, s.spin = {}, nil, nil, nil end
+			end
 			if s and not s.dead and not s.hit then
 				local h = m:FindFirstChildOfClass("Humanoid") local an = h and h:FindFirstChildOfClass("Animator")
 				for _, tr in ipairs(an and an:GetPlayingAnimationTracks() or {}) do
@@ -884,15 +605,41 @@ local function HubBody()
 		end
 	end)
 
-	-- Scanner & Auto Walk
+	-- Periodic assured + learned + reflection checks
+	loop(1, function()
+		if not S.Detect then return end
+		local byCar = {}
+		for m, s in pairs(sus) do
+			if m.Parent and not s.dead and os.clock() - s.t0 > 1.5 then
+				byCar[s.car] = byCar[s.car] or {} table.insert(byCar[s.car], m)
+				local hd, ut, hrp = m:FindFirstChild("Head"), m:FindFirstChild("UpperTorso"), m:FindFirstChild("HumanoidRootPart")
+				if ut and hd and ut:IsA("BasePart") and not ut.CastShadow and not hd.CastShadow then bump(m, "shadow", 3, "Casts no shadow") end
+				for _, d in ipairs(m:GetDescendants()) do
+					if d.Name == "AfterglowShell" and not s.dead then s.sure = s.sure or "Glowing shell around the body (Afterglow)" bump(m, "afterglow", 5, s.sure)
+					elseif d:IsA("Decal") and d.Name:find("BackFace", 1, true) and not s.dead then s.sure = s.sure or "Face on the back of the head (Back of the Head)" bump(m, "backface", 5, s.sure)
+					elseif d:IsA("TextLabel") or d:IsA("TextBox") then
+						local tx = d.Text:lower()
+						if #tx > 2 and (tx:find(LP.Name:lower(), 1, true) or tx:find(LP.DisplayName:lower(), 1, true)) then s.sure = s.sure or "Writes your name (Familiar Handwriting)" bump(m, "name", 6, s.sure) end
+					end
+				end
+				if m:GetAttribute("Idle") == "Watch" and not m:FindFirstChild("Watch") and not s.dead then s.sure = "Checks a watch that isn't there (Phantom Watch)" bump(m, "nowatch", 5, s.sure) end
+			end
+		end
+		for _, s in pairs(sus) do if not s.dead then s.L, s.Lbest = learnedEvidence(s) end end
+		if (run.event == "Off" or run.event == "Flashlight" or run.event == "NightShift") and os.clock() - (run.eventAt or -99) > 3 then
+			for m, s in pairs(sus) do if m.Parent and not s.dead and os.clock() - s.t0 > 3 then BL.check(m, s) end end
+		end
+	end)
+
+	-- Scanner + Walk + Shoot
 	local Scanner = Remotes:WaitForChild("Scanner", 10)
 	if Scanner then
 		conn(Scanner.OnClientEvent, function(kind, res, p52)
 			if kind ~= "Result" then return end
 			local m = (typeof(p52) == "Instance" and p52:IsA("Model") and p52) or (run.scanTarget and os.clock() - (run.scanAt or 0) < 8 and run.scanTarget)
 			local s = m and sus[m] if not s then return end
-			if res == "Detected" then s.confirmed = true s.why = "Scanner: ANOMALY" notify("Scanner", "Anomaly confirmed", RED)
-			else s.clean, s.sure = true, nil notify("Scanner", "Clean passenger", GREEN) if S.Learn and not s.learned and not s.monster then s.learned = true learnFrom(nil, {s}) BL.learn(s) BL.save() end end
+			if res == "Detected" then s.confirmed = true s.why = "Scanner: ANOMALY" notify("Scanner", "Anomaly confirmed")
+			else s.clean, s.sure = true, nil notify("Scanner", "Clean passenger") if S.Learn and not s.learned and not s.monster then s.learned = true learnFrom(nil, {s}) BL.learn(s) BL.save() end end
 			run.gotResult = true
 		end)
 	end
@@ -906,17 +653,7 @@ local function HubBody()
 		if d.Magnitude < 1.5 or os.clock() - walkAt > 0.6 then walkGoal = nil h:Move(Vector3.zero, false) return end
 		h:Move(d.Unit, false)
 	end)
-	local function walkTo(pos, within, timeout)
-		local t = os.clock()
-		while H.alive and os.clock() - t < timeout do
-			local r = root() if not r then return false end
-			if (r.Position - pos).Magnitude <= within then moveTo(nil) return true end
-			moveTo(pos) task.wait(0.25)
-		end
-		moveTo(nil) return false
-	end
 
-	-- Shooting
 	local SHOOT_MIN = {["Scan confirms"] = 100, ["Strong tell"] = 3, ["Any tell"] = 2}
 	local function shootMin()
 		if not S.Farm then return SHOOT_MIN[S.ShootMode] or 100 end
@@ -951,9 +688,9 @@ local function HubBody()
 		local e = esp[m] if e then return e end
 		e = {
 			hl = inst("Highlight", {DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Adornee = m}, espRoot),
-			bb = inst("BillboardGui", {Size = UDim2.fromOffset(200, 20), StudsOffset = Vector3.new(0, 2.4, 0), AlwaysOnTop = true, Adornee = head(m)}, espRoot),
+			bb = inst("BillboardGui", {Size = UDim2.fromOffset(220, 22), StudsOffset = Vector3.new(0, 2.4, 0), AlwaysOnTop = true, Adornee = head(m)}, espRoot),
 		}
-		e.tx = inst("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, TextColor3 = GRAY, TextStrokeTransparency = 0.35, FontFace = face(SEMI), TextSize = 13}, e.bb)
+		e.tx = inst("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, TextColor3 = WHITE, TextStrokeTransparency = 0.35, Font = Enum.Font.GothamSemibold, TextSize = 13}, e.bb)
 		esp[m] = e return e
 	end
 	local function dropEsp(m) local e = esp[m] if not e then return end pcall(e.hl.Destroy, e.hl) pcall(e.bb.Destroy, e.bb) esp[m] = nil end
@@ -965,9 +702,12 @@ local function HubBody()
 			elseif s and s.monster then col, txt, fill = RED, (m.Name == "Crawler" and "Ceiling Crawler" or "Runner") .. " · ANOMALY", 0.45
 			elseif s and S.ESP and S.Detect and (s.confirmed or s.sure) then col, txt, fill = RED, "ANOMALY · " .. (s.confirmed and "scanner" or s.sure), 0.45
 			elseif s and S.ESP and S.Detect and not s.clean and rank(s) > 0.5 then
-				col, txt, fill = (m == top and ORANGE or YELLOW), whyOf(s), (m == top and 0.5 or 0.7)
+				local c = learnConf()
+				local both = staticScore(s) * (1 - 0.6 * c) > 0.5 and (s.L or 0) * 2 * c > 0.5
+				col, fill = (both and m == top and ORANGE or YELLOW), (m == top and 0.5 or 0.7)
+				txt = (m == top and "Top · " or "") .. whyOf(s)
 			elseif s and S.Trust and s.clean then col, txt, fill = GREEN, "Trusted", 0.8
-			elseif S.PassESP then col, txt, fill = GRAY, tostring(m:GetAttribute("Idle") or m.Name), 0.85 end
+			elseif S.PassESP then col, txt, fill = WHITE, tostring(m:GetAttribute("Idle") or m.Name), 0.85 end
 			if col then seen[m] = true local e = espFor(m) e.hl.FillColor, e.hl.OutlineColor, e.hl.FillTransparency = col, col, fill e.tx.Text, e.tx.TextColor3 = txt, col end
 		end
 		if S.PlayerESP then
@@ -979,108 +719,74 @@ local function HubBody()
 		for m in pairs(esp) do if not seen[m] then dropEsp(m) end end
 	end)
 
-	local lightBackup
-	loop(1, function()
-		if S.Fullbright then
-			lightBackup = lightBackup or {Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, FogEnd = Lighting.FogEnd, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient}
-			Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd, Lighting.GlobalShadows, Lighting.Ambient = 2, 14, 1e5, false, Color3.fromRGB(178, 178, 178)
-		elseif lightBackup then for k, v in pairs(lightBackup) do pcall(function() Lighting[k] = v end) end lightBackup = nil end
-	end)
+	-- Rayfield Tabs
+	local TAnomaly = Window:CreateTab("Anomaly", 0)
+	TAnomaly:CreateParagraph({Title = "Notice · EN / ID", Content = "EN: Red = certain, Orange = top suspect, Yellow = single clue, Green = clean.\nID: Merah = pasti, Oranye = suspek teratas, Kuning = 1 petunjuk, Hijau = aman."})
+	TAnomaly:CreateToggle({Name = "Tell detector", CurrentValue = S.Detect, Callback = function(v) S.Detect = v save() end})
+	TAnomaly:CreateToggle({Name = "Anomaly ESP", CurrentValue = S.ESP, Callback = function(v) S.ESP = v save() end})
+	TAnomaly:CreateToggle({Name = "Trust markers", CurrentValue = S.Trust, Callback = function(v) S.Trust = v save() end})
+	TAnomaly:CreateToggle({Name = "Notify on tells", CurrentValue = S.TellNotify, Callback = function(v) S.TellNotify = v save() end})
+	TAnomaly:CreateToggle({Name = "Adaptive learning", CurrentValue = S.Learn, Callback = function(v) S.Learn = v save() end})
+	TAnomaly:CreateButton({Name = "Reset learned data", Callback = function() learn.np, learn.nn, learn.tok = 0, 0, {} saveLearn() notify("Learning", "Cleared") end})
+	TAnomaly:CreateToggle({Name = "Auto shoot", CurrentValue = S.AutoShoot, Callback = function(v) S.AutoShoot = v save() end})
+	TAnomaly:CreateDropdown({Name = "Shoot when", Options = {"Scan confirms", "Strong tell", "Any tell"}, CurrentOption = {S.ShootMode}, Callback = function(v) S.ShootMode = type(v) == "table" and v[1] or v save() end})
+	TAnomaly:CreateSlider({Name = "Wait before shooting (s)", Range = {0, 15}, Increment = 0.5, CurrentValue = S.ShootDelay, Callback = function(v) S.ShootDelay = v save() end})
+	TAnomaly:CreateToggle({Name = "Hold fire on 'Don't shoot'", CurrentValue = S.HoldNoShoot, Callback = function(v) S.HoldNoShoot = v save() end})
 
-	-- Forward declaration so Extras buttons never see nil
-	local hop
+	local TRun = Window:CreateTab("Run", 0)
+	TRun:CreateToggle({Name = "Auto farm", CurrentValue = S.Farm, Callback = function(v) S.Farm = v save() end})
+	TRun:CreateToggle({Name = "Auto next wagon", CurrentValue = S.NextWagon, Callback = function(v) S.NextWagon = v save() end})
+	TRun:CreateToggle({Name = "Auto brake", CurrentValue = S.AutoBrake, Callback = function(v) S.AutoBrake = v save() end})
+	TRun:CreateToggle({Name = "Auto scavenge", CurrentValue = S.AutoScavenge, Callback = function(v) S.AutoScavenge = v save() end})
+	TRun:CreateToggle({Name = "Auto radio", CurrentValue = S.AutoRadio, Callback = function(v) S.AutoRadio = v save() end})
+	TRun:CreateToggle({Name = "Auto lucky coin", CurrentValue = S.AutoCoin, Callback = function(v) S.AutoCoin = v save() end})
+	TRun:CreateToggle({Name = "Auto buy lucky coin", CurrentValue = S.BuyCoin, Callback = function(v) S.BuyCoin = v save() end})
+	TRun:CreateSlider({Name = "Keep at least (coins)", Range = {0, 5000}, Increment = 50, CurrentValue = S.CoinKeep, Callback = function(v) S.CoinKeep = v save() end})
+	TRun:CreateToggle({Name = "Auto Ambush QTE", CurrentValue = S.AutoQTE, Callback = function(v) S.AutoQTE = v save() end})
+	TRun:CreateToggle({Name = "Auto card pick", CurrentValue = S.AutoCards, Callback = function(v) S.AutoCards = v save() end})
+	TRun:CreateToggle({Name = "Auto ready at stations", CurrentValue = S.AutoReady, Callback = function(v) S.AutoReady = v save() end})
+	TRun:CreateToggle({Name = "Auto skip cutscenes", CurrentValue = S.AutoSkip, Callback = function(v) S.AutoSkip = v save() end})
+	TRun:CreateDropdown({Name = "After the run", Options = {"Off", "Ride again", "Back to lobby"}, CurrentOption = {S.AfterRun}, Callback = function(v) S.AfterRun = type(v) == "table" and v[1] or v save() end})
 
-	-- Tabs
-	local T = UI.tab("Anomaly")
-	T:section("Notice · EN / ID")
-	T:label("<b>EN:</b> Red = certain anomaly. Orange = top suspect. Yellow = single clue. Green = clean scan.\n<b>ID:</b> Merah = anomali pasti. Oranye = suspek teratas. Kuning = 1 petunjuk. Hijau = aman.")
-	T:section("Detector")
-	T:toggle("Tell detector", "Detect", save, "Detects tell animations, joint bends, size/transparency changes, and sounds.")
-	T:toggle("Anomaly ESP", "ESP", save)
-	T:toggle("Trust markers", "Trust", save)
-	T:toggle("Notify on tells", "TellNotify", save)
-	T:toggle("Adaptive learning", "Learn", save)
-	T:button("Reset learned data", function() learn.np, learn.nn, learn.tok = 0, 0, {} saveLearn() notify("Learning", "Cleared", GOLD) end)
-	T:section("Shoot")
-	T:toggle("Auto shoot", "AutoShoot", save)
-	T:choice("Shoot when", "ShootMode", {"Scan confirms", "Strong tell", "Any tell"}, save)
-	T:slider("Wait before shooting (s)", "ShootDelay", 0, 15, 0.5, save)
-	T:toggle("Hold fire on 'Don't shoot'", "HoldNoShoot", save)
+	local TLobby = Window:CreateTab("Lobby", 0)
+	TLobby:CreateToggle({Name = "Auto queue", CurrentValue = S.AutoQueue, Callback = function(v) S.AutoQueue = v save() end})
+	TLobby:CreateDropdown({Name = "Difficulty", Options = {"Easy", "Normal", "Hard", "Endless"}, CurrentOption = {S.QueueDiff}, Callback = function(v) S.QueueDiff = type(v) == "table" and v[1] or v save() end})
+	TLobby:CreateToggle({Name = "Auto daily reward", CurrentValue = S.AutoDaily, Callback = function(v) S.AutoDaily = v save() end})
+	TLobby:CreateButton({Name = "Claim daily reward", Callback = function() fire("CoinShop", "DailyClaim") notify("Daily", "Claim sent") end})
 
-	T = UI.tab("Run")
-	T:section("Auto farm")
-	T:toggle("Auto farm", "Farm", save, "Runs queue, scan, shoot, next wagon, cards, brake, ready, and restart automatically.")
-	T:toggle("Auto next wagon", "NextWagon", save)
-	T:toggle("Auto brake", "AutoBrake", save)
-	T:toggle("Auto scavenge", "AutoScavenge", save)
-	T:toggle("Auto radio", "AutoRadio", save)
-	T:toggle("Auto lucky coin", "AutoCoin", save)
-	T:toggle("Auto buy lucky coin", "BuyCoin", save)
-	T:slider("Keep at least (coins)", "CoinKeep", 0, 5000, 50, save)
-	T:toggle("Auto Ambush QTE", "AutoQTE", save)
-	T:toggle("Auto card pick", "AutoCards", save)
-	T:toggle("Auto ready at stations", "AutoReady", save)
-	T:toggle("Auto skip cutscenes", "AutoSkip", save)
-	T:choice("After the run", "AfterRun", {"Off", "Ride again", "Back to lobby"}, save)
+	local TESP = Window:CreateTab("ESP", 0)
+	TESP:CreateToggle({Name = "All passengers", CurrentValue = S.PassESP, Callback = function(v) S.PassESP = v save() end})
+	TESP:CreateToggle({Name = "Teammates", CurrentValue = S.PlayerESP, Callback = function(v) S.PlayerESP = v save() end})
+	TESP:CreateToggle({Name = "Fullbright", CurrentValue = S.Fullbright, Callback = function(v) S.Fullbright = v save() end})
 
-	T = UI.tab("Lobby")
-	T:toggle("Auto queue", "AutoQueue", save)
-	T:choice("Difficulty", "QueueDiff", {"Easy", "Normal", "Hard", "Endless"}, save)
-	T:toggle("Auto daily reward", "AutoDaily", save)
-	T:button("Claim daily reward", function() fire("CoinShop", "DailyClaim") notify("Daily", "Claim sent") end)
-	T:button("Redeem UPDATE1", function() local r = Remotes:FindFirstChild("RedeemCode") if r then pcall(function() if r:IsA("RemoteFunction") then r:InvokeServer("UPDATE1") else r:FireServer("UPDATE1") end end) notify("Code", "UPDATE1 sent") end end)
-
-	T = UI.tab("ESP")
-	T:toggle("All passengers", "PassESP", save)
-	T:toggle("Teammates", "PlayerESP", save)
-	T:toggle("Fullbright", "Fullbright", save)
-
-	T = UI.tab("Extras")
-	T:section("General")
-	T:toggle("Live panel", "Panel", save)
-	T:toggle("Anti-AFK", "AntiAFK", save)
-	T:toggle("Notifications", "Notify", save)
-	T:toggle("Turn off 3D rendering", "No3D", save)
-	T:section("Server")
-	T:button("Rejoin", function() hop("rejoin") end)
-	T:button("Server hop", function() hop("any") end)
-	T:button("Unload RedroseHUB", function() H.Unload() end)
-	T:section("Changelog")
-	T:label((function() local t = {} for _, e in ipairs(CHANGELOG) do t[#t + 1] = "<b>" .. e[1] .. "</b> " .. e[2] end return table.concat(t, "\n") end)())
-
-	function hop(mode)
-		local TPS = game:GetService("TeleportService")
-		if mode == "rejoin" then notify("Server", "Rejoining…") pcall(TPS.TeleportToPlaceInstance, TPS, game.PlaceId, game.JobId, LP) return end
-		pcall(TPS.Teleport, TPS, game.PlaceId, LP)
-	end
+	local TExtras = Window:CreateTab("Extras", 0)
+	TExtras:CreateToggle({Name = "Anti-AFK", CurrentValue = S.AntiAFK, Callback = function(v) S.AntiAFK = v save() end})
+	TExtras:CreateToggle({Name = "Notifications", CurrentValue = S.Notify, Callback = function(v) S.Notify = v save() end})
+	TExtras:CreateToggle({Name = "Turn off 3D rendering", CurrentValue = S.No3D, Callback = function(v) S.No3D = v set3d(not v) save() end})
+	TExtras:CreateButton({Name = "Rejoin", Callback = function() pcall(game:GetService("TeleportService").TeleportToPlaceInstance, game:GetService("TeleportService"), game.PlaceId, game.JobId, LP) end})
+	TExtras:CreateButton({Name = "Unload RedroseHUB", Callback = function() H.Unload() end})
 
 	conn(LP.Idled, function() if S.AntiAFK then local VU = game:GetService("VirtualUser") VU:CaptureController() VU:ClickButton2(Vector2.new()) end end)
 	conn(UIS.InputBegan, function(i, gp)
 		if gp then return end
-		if i.KeyCode == Enum.KeyCode.RightShift then Win.Visible = not Win.Visible
-		elseif i.KeyCode == Enum.KeyCode.F6 then H.paused = not H.paused notify("RedroseHUB", H.paused and "Paused" or "Resumed", C.clay) end
+		if i.KeyCode == Enum.KeyCode.F6 then H.paused = not H.paused notify("RedroseHUB", H.paused and "Paused" or "Resumed") end
 	end)
-	do local r3d loop(1, function() if S.No3D ~= r3d then r3d = S.No3D set3d(not r3d) end end) end
 	loop(2, function() if BL.dirty and os.clock() - (BL.at or 0) > 6 and (BL.since >= 3 or not inRun()) then BL.flush() end end)
 
-	-- Single unified H.Unload (no duplicate override)
 	function H.Unload()
 		pcall(BL.flush)
-		if H.logger and H.logger.stop then pcall(H.logger.stop) end
 		pcall(function() RunS:UnbindFromRenderStep("FTAWalk") end)
 		H.alive = false
-		if H.queued and clear_teleport_queue then pcall(clear_teleport_queue) end
 		set3d(true)
-		if lightBackup then for k, v in pairs(lightBackup) do pcall(function() Lighting[k] = v end) end end
 		for m in pairs(sus) do unwatch(m) end
 		for m in pairs(esp) do dropEsp(m) end
 		for _, c in ipairs(H.conns) do pcall(c.Disconnect, c) end
 		for _, i in ipairs(H.insts) do pcall(i.Destroy, i) end
-		pcall(Gui.Destroy, Gui)
+		pcall(function() Rayfield:Destroy() end)
 		if G.RRFTA == H then G.RRFTA = nil end
 	end
 
-	notify("RedroseHUB", "Find The Anomaly loaded · Tap 🌹 to toggle", C.clay)
+	notify("RedroseHUB", "Rayfield loaded · Tap 🌹 to toggle")
 end
 
 HubBody()
