@@ -1,0 +1,665 @@
+-- RedroseHUB | Frostbound (Rayfield UI - Mobile/Android First)
+-- Attribution: RedroseHUB / RedroseGG (real identity kept private)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- Safe Config / Remotes Lookup
+local Frostbound = ReplicatedStorage:FindFirstChild("Frostbound")
+local Remotes = Frostbound and Frostbound:FindFirstChild("Remotes")
+local SharedConfig = Frostbound and Frostbound:FindFirstChild("Shared") and Frostbound.Shared:FindFirstChild("Config")
+
+local function safeRequire(name)
+	if not SharedConfig then return nil end
+	local mod = SharedConfig:FindFirstChild(name)
+	if not mod then return nil end
+	local ok, res = pcall(require, mod)
+	return ok and res or nil
+end
+
+local ConfigAnimals = safeRequire("Animals") or {}
+local ConfigWeapons = safeRequire("Weapons") or {}
+local ConfigHitZones = safeRequire("HitZones") or { VitalMult = 1.5, FrontShare = 0.35, TopShare = 0.35 }
+local ConfigWorldChests = safeRequire("WorldChests") or { Cooldown = 300 }
+local ConfigTrophies = safeRequire("Trophies") or {}
+local ConfigEvents = safeRequire("Events")
+
+local RequestFireWeapon = Remotes and Remotes:FindFirstChild("RequestFireWeapon")
+local RequestShopAction = Remotes and Remotes:FindFirstChild("RequestShopAction")
+local LoadoutUpdated = Remotes and Remotes:FindFirstChild("LoadoutUpdated")
+local AnimalNotice = Remotes and Remotes:FindFirstChild("AnimalNotice")
+
+-- Load Rayfield UI
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHUB | Frostbound",
+	LoadingTitle = "RedroseHUB",
+	LoadingSubtitle = "Frostbound Suite • Mobile Ready",
+	ConfigurationSaving = {
+		Enabled = true,
+		FolderName = "RedroseHUB",
+		FileName = "FrostboundConfig"
+	},
+	KeySystem = false
+})
+
+-- Shared State
+local State = {
+	-- ESP
+	AnimalEsp = false,
+	AnimalMaxDist = 1800,
+	AllowedRarities = {
+		Common = false,
+		Rare = true,
+		Epic = true,
+		Legendary = true,
+		Mythic = true,
+	},
+	ChestEsp = false,
+	ChestReadyOnly = false,
+
+	-- Combat / Aim
+	FovRadius = 140,
+	ShowFov = true,
+	SilentAim = false,
+	SilentPart = "Head", -- Head | Body | Vital
+	Aimbot = false,
+	AimbotSmooth = 0.25,
+	AimbotPart = "Head", -- Head | Body | Vital
+	RespectMaxRange = true,
+	HitAura = false,
+	HitAuraPart = "Head", -- Head | Body
+	HitAuraTickRate = 4, -- shots/sec
+
+	-- Movement
+	LoopWalkSpeed = false,
+	WalkSpeed = 16,
+	InfJump = true,
+	Noclip = false,
+
+	-- Performance & Utility
+	AntiAfk = true,
+	LastNotice = "None",
+	OwnedWeapons = {},
+	WeaponSlots = { "", "", "" },
+	EquippedWeapon = nil,
+}
+
+-- Colors by Rarity
+local RarityColor = {
+	Common = Color3.fromRGB(205, 215, 225),
+	Rare = Color3.fromRGB(90, 185, 255),
+	Epic = Color3.fromRGB(190, 110, 255),
+	Legendary = Color3.fromRGB(255, 190, 65),
+	Mythic = Color3.fromRGB(255, 80, 120),
+}
+
+-- Static FOV Circle (Drawing API with fallback guard)
+local FovCircle = nil
+if Drawing then
+	FovCircle = Drawing.new("Circle")
+	FovCircle.Thickness = 1.6
+	FovCircle.NumSides = 64
+	FovCircle.Filled = false
+	FovCircle.Color = Color3.fromRGB(140, 220, 255)
+	FovCircle.Transparency = 0.85
+	FovCircle.Visible = false
+end
+
+local function getCenterScreen()
+	Camera = workspace.CurrentCamera
+	if not Camera then return Vector2.new(0, 0) end
+	return Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+end
+
+-- Animal & Target Helpers
+local function getAnimalsFolder()
+	local world = workspace:FindFirstChild("World")
+	return world and world:FindFirstChild("Animals")
+end
+
+local function iterAnimals()
+	local seen = {}
+	local list = {}
+
+	for _, inst in ipairs(CollectionService:GetTagged("FB_Animal")) do
+		if inst:IsA("Model") and inst:IsDescendantOf(workspace) and not seen[inst] then
+			seen[inst] = true
+			table.insert(list, inst)
+		end
+	end
+
+	local folder = getAnimalsFolder()
+	if folder then
+		for _, inst in ipairs(folder:GetChildren()) do
+			if inst:IsA("Model") and not seen[inst] then
+				seen[inst] = true
+				table.insert(list, inst)
+			end
+		end
+	end
+
+	return list
+end
+
+local function getAnimalMeta(model)
+	local id = model:GetAttribute("AnimalId")
+	if typeof(id) ~= "string" or id == "" then
+		id = string.lower(model.Name)
+	end
+	local cfg = ConfigAnimals[id]
+	local rarity = model:GetAttribute("Rarity") or (cfg and cfg.Rarity) or "Common"
+	local hp = model:GetAttribute("Health")
+	local maxHp = model:GetAttribute("MaxHealth") or (cfg and cfg.MaxHealth) or 100
+	local defeated = model:GetAttribute("IsDefeated") == true
+	local displayName = (cfg and cfg.DisplayName) or model.Name
+	local sellValue = (cfg and cfg.SellValue) or 0
+	return {
+		Id = id,
+		Name = displayName,
+		Rarity = rarity,
+		Hp = typeof(hp) == "number" and hp or maxHp,
+		MaxHp = maxHp,
+		Defeated = defeated,
+		SellValue = sellValue,
+		HuntsShooter = cfg and cfg.HuntsShooter == true,
+	}
+end
+
+local function getTargetPartPosition(model, mode)
+	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+	local head = model:FindFirstChild("Head")
+	local hitbox = model:FindFirstChild("Hitbox")
+
+	if mode == "Head" and head and head:IsA("BasePart") then
+		return head.Position
+	end
+	if mode == "Vital" then
+		local base = (hitbox and hitbox:IsA("BasePart") and hitbox) or (head and head:IsA("BasePart") and head) or root
+		if base then
+			local look = (root and root.CFrame.LookVector) or Vector3.new(0, 0, -1)
+			local up = Vector3.new(0, 1, 0)
+			return base.Position + look * (base.Size.Z * ConfigHitZones.FrontShare) + up * (base.Size.Y * ConfigHitZones.TopShare)
+		end
+	end
+	if hitbox and hitbox:IsA("BasePart") then
+		return hitbox.Position
+	end
+	return root and root.Position or nil
+end
+
+local function getEquippedMaxRange()
+	local char = LocalPlayer.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	local weaponId = tool and tool:GetAttribute("WeaponId")
+	local cfg = weaponId and ConfigWeapons[weaponId]
+	return (cfg and cfg.MaxRange) or 900
+end
+
+local function findBestAnimalInFov(partMode)
+	Camera = workspace.CurrentCamera
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not Camera or not hrp then return nil, nil end
+
+	local center = getCenterScreen()
+	local maxRange = State.RespectMaxRange and getEquippedMaxRange() or math.huge
+	local bestModel, bestPos, bestDist = nil, nil, State.FovRadius
+
+	for _, model in ipairs(iterAnimals()) do
+		local meta = getAnimalMeta(model)
+		if not meta.Defeated and meta.Hp > 0 and State.AllowedRarities[meta.Rarity] then
+			local pos = getTargetPartPosition(model, partMode)
+			if pos then
+				local worldDist = (pos - hrp.Position).Magnitude
+				if worldDist <= maxRange then
+					local screenPos, onScreen = Camera:WorldToViewportPoint(pos)
+					if onScreen and screenPos.Z > 0 then
+						local d = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+						if d <= bestDist then
+							bestDist = d
+							bestModel = model
+							bestPos = pos
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestModel, bestPos
+end
+
+-- Simple ESP Registry
+local AnimalEspCache = {}
+local ChestEspCache = {}
+
+local function clearEspCache(cache)
+	for inst, gui in pairs(cache) do
+		if gui and gui.Parent then gui:Destroy() end
+		cache[inst] = nil
+	end
+end
+
+local function getOrCreateTag(cache, inst, adornee, text, color)
+	local gui = cache[inst]
+	if not gui or not gui.Parent then
+		gui = Instance.new("BillboardGui")
+		gui.Name = "RedroseTag"
+		gui.AlwaysOnTop = true
+		gui.Size = UDim2.fromOffset(180, 34)
+		gui.StudsOffset = Vector3.new(0, 3.2, 0)
+		gui.Adornee = adornee
+		gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Name = "Label"
+		lbl.BackgroundTransparency = 1
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 13
+		lbl.TextStrokeTransparency = 0.25
+		lbl.Parent = gui
+
+		cache[inst] = gui
+	end
+	gui.Adornee = adornee
+	local lbl = gui:FindFirstChild("Label")
+	if lbl then
+		lbl.Text = text
+		lbl.TextColor3 = color
+	end
+	return gui
+end
+
+local function parseChestTimes()
+	local map = {}
+	local raw = tostring(LocalPlayer:GetAttribute("FB_ChestTimes") or "")
+	for id, ts in string.gmatch(raw, "([^,=]+)=(%d+)") do
+		map[id] = tonumber(ts)
+	end
+	return map
+end
+
+local function updateEsp()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local origin = hrp and hrp.Position or (Camera and Camera.CFrame.Position)
+
+	-- Animal ESP
+	if not State.AnimalEsp or not origin then
+		clearEspCache(AnimalEspCache)
+	else
+		local active = {}
+		for _, model in ipairs(iterAnimals()) do
+			local meta = getAnimalMeta(model)
+			local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+			local dist = root and (root.Position - origin).Magnitude or math.huge
+			if root and not meta.Defeated and meta.Hp > 0 and dist <= State.AnimalMaxDist and State.AllowedRarities[meta.Rarity] then
+				active[model] = true
+				local tag = meta.HuntsShooter and " [BOSS]" or ""
+				local txt = string.format("%s%s [%s]\nHP %d | %dm", meta.Name, tag, meta.Rarity, math.ceil(meta.Hp), math.floor(dist))
+				getOrCreateTag(AnimalEspCache, model, root, txt, RarityColor[meta.Rarity] or Color3.new(1, 1, 1))
+			end
+		end
+		for inst in pairs(AnimalEspCache) do
+			if not active[inst] or not inst.Parent then
+				if AnimalEspCache[inst] then AnimalEspCache[inst]:Destroy() end
+				AnimalEspCache[inst] = nil
+			end
+		end
+	end
+
+	-- Chest ESP
+	if not State.ChestEsp or not origin then
+		clearEspCache(ChestEspCache)
+	else
+		local times = parseChestTimes()
+		local now = workspace:GetServerTimeNow()
+		local cd = ConfigWorldChests.Cooldown or 300
+		local active = {}
+
+		for _, chest in ipairs(CollectionService:GetTagged("FB_WorldChest")) do
+			if chest:IsA("Model") and chest:IsDescendantOf(workspace) then
+				local root = chest.PrimaryPart or chest:FindFirstChildWhichIsA("BasePart", true)
+				if root then
+					local cid = tostring(chest:GetAttribute("ChestId") or chest.Name)
+					local lastOpened = times[cid]
+					local left = lastOpened and (lastOpened + cd - now) or 0
+					local ready = left <= 0
+					if not State.ChestReadyOnly or ready then
+						active[chest] = true
+						local status = ready and "READY" or string.format("%ds", math.ceil(left))
+						local dist = math.floor((root.Position - origin).Magnitude)
+						local color = ready and Color3.fromRGB(110, 255, 180) or Color3.fromRGB(255, 185, 110)
+						getOrCreateTag(ChestEspCache, chest, root, string.format("Chest:%s [%s] %dm", cid, status, dist), color)
+					end
+				end
+			end
+		end
+
+		for inst in pairs(ChestEspCache) do
+			if not active[inst] or not inst.Parent then
+				if ChestEspCache[inst] then ChestEspCache[inst]:Destroy() end
+				ChestEspCache[inst] = nil
+			end
+		end
+	end
+end
+
+-- Silent Aim Hook (RequestFireWeapon + optional namecall fallback)
+if hookmetamethod and RequestFireWeapon then
+	local oldNamecall
+	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+		local method = getnamecallmethod()
+		if State.SilentAim and self == RequestFireWeapon and (method == "FireServer" or method == "fireServer") then
+			local _, targetPos = findBestAnimalInFov(State.SilentPart)
+			if targetPos then
+				local args = { ... }
+				args[1] = targetPos
+				return oldNamecall(self, unpack(args))
+			end
+		end
+		return oldNamecall(self, ...)
+	end)
+end
+
+-- Tabs
+local TabCombat = Window:CreateTab("Combat", "crosshair")
+local TabEsp = Window:CreateTab("ESP", "eye")
+local TabMove = Window:CreateTab("Movement", "zap")
+local TabPerf = Window:CreateTab("Perf & Info", "cpu")
+
+-- Combat Tab
+TabCombat:CreateSection("FOV & Aim")
+TabCombat:CreateToggle({
+	Name = "Show Static FOV",
+	CurrentValue = State.ShowFov,
+	Callback = function(v) State.ShowFov = v end
+})
+TabCombat:CreateSlider({
+	Name = "FOV Radius",
+	Range = { 40, 420 },
+	Increment = 5,
+	CurrentValue = State.FovRadius,
+	Callback = function(v) State.FovRadius = v end
+})
+TabCombat:CreateToggle({
+	Name = "Respect Weapon MaxRange",
+	CurrentValue = State.RespectMaxRange,
+	Callback = function(v) State.RespectMaxRange = v end
+})
+
+TabCombat:CreateToggle({
+	Name = "Silent Aim",
+	CurrentValue = State.SilentAim,
+	Callback = function(v) State.SilentAim = v end
+})
+TabCombat:CreateDropdown({
+	Name = "Silent Aim Target",
+	Options = { "Head", "Body", "Vital" },
+	CurrentOption = { State.SilentPart },
+	Callback = function(opt) State.SilentPart = opt[1] or "Head" end
+})
+
+TabCombat:CreateToggle({
+	Name = "Aimbot Lock",
+	CurrentValue = State.Aimbot,
+	Callback = function(v) State.Aimbot = v end
+})
+TabCombat:CreateDropdown({
+	Name = "Aimbot Target",
+	Options = { "Head", "Body", "Vital" },
+	CurrentOption = { State.AimbotPart },
+	Callback = function(opt) State.AimbotPart = opt[1] or "Head" end
+})
+TabCombat:CreateSlider({
+	Name = "Aimbot Smooth",
+	Range = { 5, 100 },
+	Increment = 5,
+	CurrentValue = 25,
+	Callback = function(v) State.AimbotSmooth = v / 100 end
+})
+
+TabCombat:CreateSection("HitAura / ShotAura")
+TabCombat:CreateToggle({
+	Name = "HitAura (FOV Auto Fire)",
+	CurrentValue = State.HitAura,
+	Callback = function(v) State.HitAura = v end
+})
+TabCombat:CreateDropdown({
+	Name = "HitAura Target",
+	Options = { "Head", "Body" },
+	CurrentOption = { State.HitAuraPart },
+	Callback = function(opt) State.HitAuraPart = opt[1] or "Head" end
+})
+TabCombat:CreateSlider({
+	Name = "HitAura TickRate (shots/s)",
+	Range = { 1, 20 },
+	Increment = 1,
+	CurrentValue = State.HitAuraTickRate,
+	Callback = function(v) State.HitAuraTickRate = v end
+})
+
+-- ESP Tab
+TabEsp:CreateSection("Animal ESP")
+TabEsp:CreateToggle({
+	Name = "Animal ESP",
+	CurrentValue = State.AnimalEsp,
+	Callback = function(v) State.AnimalEsp = v; updateEsp() end
+})
+TabEsp:CreateSlider({
+	Name = "Animal ESP Distance",
+	Range = { 200, 4000 },
+	Increment = 100,
+	CurrentValue = State.AnimalMaxDist,
+	Callback = function(v) State.AnimalMaxDist = v end
+})
+
+for _, r in ipairs({ "Common", "Rare", "Epic", "Legendary", "Mythic" }) do
+	TabEsp:CreateToggle({
+		Name = "Rarity: " .. r,
+		CurrentValue = State.AllowedRarities[r],
+		Callback = function(v) State.AllowedRarities[r] = v; updateEsp() end
+	})
+end
+
+TabEsp:CreateSection("Chest ESP")
+TabEsp:CreateToggle({
+	Name = "Chest ESP",
+	CurrentValue = State.ChestEsp,
+	Callback = function(v) State.ChestEsp = v; updateEsp() end
+})
+TabEsp:CreateToggle({
+	Name = "Ready Chests Only",
+	CurrentValue = State.ChestReadyOnly,
+	Callback = function(v) State.ChestReadyOnly = v; updateEsp() end
+})
+
+-- Movement Tab
+TabMove:CreateSection("Character")
+TabMove:CreateToggle({
+	Name = "Loop WalkSpeed",
+	CurrentValue = State.LoopWalkSpeed,
+	Callback = function(v) State.LoopWalkSpeed = v end
+})
+TabMove:CreateSlider({
+	Name = "WalkSpeed",
+	Range = { 1, 100 },
+	Increment = 1,
+	CurrentValue = State.WalkSpeed,
+	Callback = function(v) State.WalkSpeed = v end
+})
+TabMove:CreateToggle({
+	Name = "Infinite Jump",
+	CurrentValue = State.InfJump,
+	Callback = function(v) State.InfJump = v end
+})
+TabMove:CreateToggle({
+	Name = "Noclip",
+	CurrentValue = State.Noclip,
+	Callback = function(v) State.Noclip = v end
+})
+
+-- Perf & Info Tab
+TabPerf:CreateSection("Optimization")
+TabPerf:CreateButton({
+	Name = "Anti-Lag",
+	Callback = function()
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+				obj.Enabled = false
+			elseif obj:IsA("BasePart") then
+				obj.CastShadow = false
+			end
+		end
+		Rayfield:Notify({ Title = "RedroseHUB", Content = "Anti-Lag applied.", Duration = 3 })
+	end
+})
+TabPerf:CreateButton({
+	Name = "FPS Boost",
+	Callback = function()
+		Lighting.GlobalShadows = false
+		Lighting.EnvironmentSpecularScale = 0
+		Lighting.EnvironmentDiffuseScale = 0
+		pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+		Rayfield:Notify({ Title = "RedroseHUB", Content = "FPS Boost applied.", Duration = 3 })
+	end
+})
+TabPerf:CreateToggle({
+	Name = "Anti-AFK",
+	CurrentValue = State.AntiAfk,
+	Callback = function(v) State.AntiAfk = v end
+})
+
+TabPerf:CreateSection("Notices (EN / ID)")
+TabPerf:CreateParagraph({
+	Title = "Usage Notice",
+	Content = "EN: Silent Aim & HitAura respect FOV and MaxRange; server remains authoritative.\nID: Gunakan toggle secukupnya saat ping naik; Noclip default OFF."
+})
+
+-- Mobile Draggable Mini Toggle Button
+local function createFloatingToggle()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "RedroseMobileToggle"
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 100
+	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(92, 34)
+	btn.Position = UDim2.new(0, 14, 0.5, -17)
+	btn.BackgroundColor3 = Color3.fromRGB(20, 32, 48)
+	btn.TextColor3 = Color3.fromRGB(235, 245, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Text = "RedroseHUB"
+	btn.Active = true
+	btn.Draggable = true
+	btn.Parent = gui
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+	local visible = true
+	btn.MouseButton1Click:Connect(function()
+		visible = not visible
+		local rayGui = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("Rayfield")
+		if rayGui then rayGui.Enabled = visible end
+	end)
+end
+createFloatingToggle()
+
+-- Inf Jump
+UserInputService.JumpRequest:Connect(function()
+	if not State.InfJump then return end
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+-- Anti-AFK
+LocalPlayer.Idled:Connect(function()
+	if not State.AntiAfk then return end
+	VirtualUser:CaptureController()
+	VirtualUser:ClickButton2(Vector2.new())
+end)
+
+-- Loadout & Notice Listeners
+if LoadoutUpdated then
+	LoadoutUpdated.OnClientEvent:Connect(function(payload)
+		if typeof(payload) ~= "table" then return end
+		State.OwnedWeapons = payload.OwnedWeapons or {}
+		State.WeaponSlots = payload.WeaponSlots or State.WeaponSlots
+		State.EquippedWeapon = payload.EquippedWeapon
+	end)
+end
+if AnimalNotice then
+	AnimalNotice.OnClientEvent:Connect(function(kind, data)
+		local label = typeof(data) == "table" and (data.DisplayName or data.Name) or ""
+		State.LastNotice = tostring(kind) .. (label ~= "" and (": " .. tostring(label)) or "")
+	end)
+end
+
+-- Render Loop (FOV + Aimbot)
+RunService.RenderStepped:Connect(function()
+	local center = getCenterScreen()
+	if FovCircle then
+		FovCircle.Position = center
+		FovCircle.Radius = State.FovRadius
+		FovCircle.Visible = State.ShowFov and (State.SilentAim or State.Aimbot or State.HitAura)
+	end
+
+	if State.Aimbot then
+		local _, pos = findBestAnimalInFov(State.AimbotPart)
+		if pos and Camera then
+			local desired = CFrame.lookAt(Camera.CFrame.Position, pos)
+			Camera.CFrame = Camera.CFrame:Lerp(desired, math.clamp(State.AimbotSmooth, 0.05, 1))
+		end
+	end
+end)
+
+-- Physics Loop (WalkSpeed + Noclip)
+RunService.Stepped:Connect(function()
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if State.LoopWalkSpeed and hum and hum.Health > 0 then
+		hum.WalkSpeed = State.WalkSpeed
+	end
+	if State.Noclip then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then part.CanCollide = false end
+		end
+	end
+end)
+
+-- HitAura Loop
+task.spawn(function()
+	while true do
+		local rate = math.max(1, State.HitAuraTickRate)
+		task.wait(1 / rate)
+		if State.HitAura and RequestFireWeapon then
+			local _, pos = findBestAnimalInFov(State.HitAuraPart)
+			if pos then
+				pcall(function()
+					RequestFireWeapon:FireServer(pos)
+				end)
+			end
+		end
+	end
+end)
+
+-- ESP Refresh Loop
+task.spawn(function()
+	while true do
+		task.wait(0.6)
+		pcall(updateEsp)
+	end
+end)
