@@ -1,4 +1,4 @@
--- RedroseHUB | Frostbound (Rayfield UI - Mobile/Android First)
+-- RedroseHUB | Frostbound (Rayfield UI - Cleaned & Smart Auto-Fire)
 -- Attribution: RedroseHUB / RedroseGG (real identity kept private)
 
 local Players = game:GetService("Players")
@@ -29,11 +29,9 @@ local ConfigAnimals = safeRequire("Animals") or {}
 local ConfigWeapons = safeRequire("Weapons") or {}
 local ConfigHitZones = safeRequire("HitZones") or { VitalMult = 1.5, FrontShare = 0.35, TopShare = 0.35 }
 local ConfigWorldChests = safeRequire("WorldChests") or { Cooldown = 300 }
-local ConfigTrophies = safeRequire("Trophies") or {}
-local ConfigEvents = safeRequire("Events")
 
 local RequestFireWeapon = Remotes and Remotes:FindFirstChild("RequestFireWeapon")
-local RequestShopAction = Remotes and Remotes:FindFirstChild("RequestShopAction")
+local ShotResolved = Remotes and Remotes:FindFirstChild("ShotResolved")
 local LoadoutUpdated = Remotes and Remotes:FindFirstChild("LoadoutUpdated")
 local AnimalNotice = Remotes and Remotes:FindFirstChild("AnimalNotice")
 
@@ -43,7 +41,7 @@ local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 local Window = Rayfield:CreateWindow({
 	Name = "RedroseHUB | Frostbound",
 	LoadingTitle = "RedroseHUB",
-	LoadingSubtitle = "Frostbound Suite • Mobile Ready",
+	LoadingSubtitle = "Frostbound Suite",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = "RedroseHUB",
@@ -71,14 +69,16 @@ local State = {
 	FovRadius = 140,
 	ShowFov = true,
 	SilentAim = false,
-	SilentPart = "Head", -- Head | Body | Vital
+	SilentPart = "Vital", -- Head | Body | Vital
 	Aimbot = false,
 	AimbotSmooth = 0.25,
-	AimbotPart = "Head", -- Head | Body | Vital
+	AimbotPart = "Vital", -- Head | Body | Vital
 	RespectMaxRange = true,
-	HitAura = false,
-	HitAuraPart = "Head", -- Head | Body
-	HitAuraTickRate = 4, -- shots/sec
+	AutoFire = false,
+	AutoFirePart = "Vital", -- Head | Body | Vital
+	AutoFireInterval = 1.5, -- seconds (0.25 - 5.0)
+	SyncWeaponCooldown = true,
+	RequireEquippedTool = true,
 
 	-- Movement
 	LoopWalkSpeed = false,
@@ -92,9 +92,12 @@ local State = {
 	OwnedWeapons = {},
 	WeaponSlots = { "", "", "" },
 	EquippedWeapon = nil,
+
+	-- Diagnostics
+	SentCount = 0,
+	ResolvedCount = 0,
 }
 
--- Colors by Rarity
 local RarityColor = {
 	Common = Color3.fromRGB(205, 215, 225),
 	Rare = Color3.fromRGB(90, 185, 255),
@@ -103,7 +106,7 @@ local RarityColor = {
 	Mythic = Color3.fromRGB(255, 80, 120),
 }
 
--- Static FOV Circle (Drawing API with fallback guard)
+-- Static FOV Circle
 local FovCircle = nil
 if Drawing then
 	FovCircle = Drawing.new("Circle")
@@ -162,7 +165,6 @@ local function getAnimalMeta(model)
 	local maxHp = model:GetAttribute("MaxHealth") or (cfg and cfg.MaxHealth) or 100
 	local defeated = model:GetAttribute("IsDefeated") == true
 	local displayName = (cfg and cfg.DisplayName) or model.Name
-	local sellValue = (cfg and cfg.SellValue) or 0
 	return {
 		Id = id,
 		Name = displayName,
@@ -170,7 +172,6 @@ local function getAnimalMeta(model)
 		Hp = typeof(hp) == "number" and hp or maxHp,
 		MaxHp = maxHp,
 		Defeated = defeated,
-		SellValue = sellValue,
 		HuntsShooter = cfg and cfg.HuntsShooter == true,
 	}
 end
@@ -197,12 +198,32 @@ local function getTargetPartPosition(model, mode)
 	return root and root.Position or nil
 end
 
-local function getEquippedMaxRange()
+local function getEquippedWeaponConfig()
 	local char = LocalPlayer.Character
 	local tool = char and char:FindFirstChildOfClass("Tool")
-	local weaponId = tool and tool:GetAttribute("WeaponId")
-	local cfg = weaponId and ConfigWeapons[weaponId]
+	if not tool then return nil end
+	local weaponId = tool:GetAttribute("WeaponId") or State.EquippedWeapon
+	return weaponId and ConfigWeapons[weaponId] or nil
+end
+
+local function getEquippedMaxRange()
+	local cfg = getEquippedWeaponConfig()
 	return (cfg and cfg.MaxRange) or 900
+end
+
+local function getEffectiveAutoFireInterval()
+	if State.SyncWeaponCooldown then
+		local cfg = getEquippedWeaponConfig()
+		if cfg then
+			if typeof(cfg.FireInterval) == "number" and cfg.FireInterval > 0 then
+				return math.max(0.25, cfg.FireInterval)
+			end
+			if typeof(cfg.FireRatePerMinute) == "number" and cfg.FireRatePerMinute > 0 then
+				return math.max(0.25, 60 / cfg.FireRatePerMinute)
+			end
+		end
+	end
+	return math.max(0.25, State.AutoFireInterval)
 end
 
 local function findBestAnimalInFov(partMode)
@@ -295,7 +316,6 @@ local function updateEsp()
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local origin = hrp and hrp.Position or (Camera and Camera.CFrame.Position)
 
-	-- Animal ESP
 	if not State.AnimalEsp or not origin then
 		clearEspCache(AnimalEspCache)
 	else
@@ -319,7 +339,6 @@ local function updateEsp()
 		end
 	end
 
-	-- Chest ESP
 	if not State.ChestEsp or not origin then
 		clearEspCache(ChestEspCache)
 	else
@@ -356,7 +375,7 @@ local function updateEsp()
 	end
 end
 
--- Silent Aim Hook (RequestFireWeapon + optional namecall fallback)
+-- Silent Aim Hook
 if hookmetamethod and RequestFireWeapon then
 	local oldNamecall
 	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
@@ -406,9 +425,9 @@ TabCombat:CreateToggle({
 })
 TabCombat:CreateDropdown({
 	Name = "Silent Aim Target",
-	Options = { "Head", "Body", "Vital" },
+	Options = { "Vital", "Head", "Body" },
 	CurrentOption = { State.SilentPart },
-	Callback = function(opt) State.SilentPart = opt[1] or "Head" end
+	Callback = function(opt) State.SilentPart = opt[1] or "Vital" end
 })
 
 TabCombat:CreateToggle({
@@ -418,9 +437,9 @@ TabCombat:CreateToggle({
 })
 TabCombat:CreateDropdown({
 	Name = "Aimbot Target",
-	Options = { "Head", "Body", "Vital" },
+	Options = { "Vital", "Head", "Body" },
 	CurrentOption = { State.AimbotPart },
-	Callback = function(opt) State.AimbotPart = opt[1] or "Head" end
+	Callback = function(opt) State.AimbotPart = opt[1] or "Vital" end
 })
 TabCombat:CreateSlider({
 	Name = "Aimbot Smooth",
@@ -430,24 +449,44 @@ TabCombat:CreateSlider({
 	Callback = function(v) State.AimbotSmooth = v / 100 end
 })
 
-TabCombat:CreateSection("HitAura / ShotAura")
+TabCombat:CreateSection("Smart Auto-Fire")
 TabCombat:CreateToggle({
-	Name = "HitAura (FOV Auto Fire)",
-	CurrentValue = State.HitAura,
-	Callback = function(v) State.HitAura = v end
+	Name = "Auto-Fire (FOV Target)",
+	CurrentValue = State.AutoFire,
+	Callback = function(v) State.AutoFire = v end
 })
 TabCombat:CreateDropdown({
-	Name = "HitAura Target",
-	Options = { "Head", "Body" },
-	CurrentOption = { State.HitAuraPart },
-	Callback = function(opt) State.HitAuraPart = opt[1] or "Head" end
+	Name = "Auto-Fire Target",
+	Options = { "Vital", "Head", "Body" },
+	CurrentOption = { State.AutoFirePart },
+	Callback = function(opt) State.AutoFirePart = opt[1] or "Vital" end
+})
+TabCombat:CreateToggle({
+	Name = "Sync Weapon Cooldown",
+	CurrentValue = State.SyncWeaponCooldown,
+	Callback = function(v) State.SyncWeaponCooldown = v end
 })
 TabCombat:CreateSlider({
-	Name = "HitAura TickRate (shots/s)",
-	Range = { 1, 20 },
-	Increment = 1,
-	CurrentValue = State.HitAuraTickRate,
-	Callback = function(v) State.HitAuraTickRate = v end
+	Name = "Manual Cooldown (s)",
+	Range = { 0.25, 5 },
+	Increment = 0.25,
+	CurrentValue = State.AutoFireInterval,
+	Callback = function(v) State.AutoFireInterval = v end
+})
+TabCombat:CreateToggle({
+	Name = "Require Equipped Tool",
+	CurrentValue = State.RequireEquippedTool,
+	Callback = function(v) State.RequireEquippedTool = v end
+})
+
+local DiagLabel = TabCombat:CreateLabel("Shot Diag: Sent 0 | Resolved 0")
+TabCombat:CreateButton({
+	Name = "Reset Shot Counter",
+	Callback = function()
+		State.SentCount = 0
+		State.ResolvedCount = 0
+		DiagLabel:Set("Shot Diag: Sent 0 | Resolved 0")
+	end
 })
 
 -- ESP Tab
@@ -544,38 +583,8 @@ TabPerf:CreateToggle({
 TabPerf:CreateSection("Notices (EN / ID)")
 TabPerf:CreateParagraph({
 	Title = "Usage Notice",
-	Content = "EN: Silent Aim & HitAura respect FOV and MaxRange; server remains authoritative.\nID: Gunakan toggle secukupnya saat ping naik; Noclip default OFF."
+	Content = "EN: Fire rate & damage are server-authoritative; Auto-Fire syncs to weapon cooldown.\nID: Pakai Vital/Head + Sync Weapon Cooldown agar tembakan tidak ter-drop server."
 })
-
--- Mobile Draggable Mini Toggle Button
-local function createFloatingToggle()
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "RedroseMobileToggle"
-	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 100
-	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
-
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.fromOffset(92, 34)
-	btn.Position = UDim2.new(0, 14, 0.5, -17)
-	btn.BackgroundColor3 = Color3.fromRGB(20, 32, 48)
-	btn.TextColor3 = Color3.fromRGB(235, 245, 255)
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 12
-	btn.Text = "RedroseHUB"
-	btn.Active = true
-	btn.Draggable = true
-	btn.Parent = gui
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-
-	local visible = true
-	btn.MouseButton1Click:Connect(function()
-		visible = not visible
-		local rayGui = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("Rayfield")
-		if rayGui then rayGui.Enabled = visible end
-	end)
-end
-createFloatingToggle()
 
 -- Inf Jump
 UserInputService.JumpRequest:Connect(function()
@@ -591,13 +600,21 @@ LocalPlayer.Idled:Connect(function()
 	VirtualUser:ClickButton2(Vector2.new())
 end)
 
--- Loadout & Notice Listeners
+-- Loadout, Shot & Notice Listeners
 if LoadoutUpdated then
 	LoadoutUpdated.OnClientEvent:Connect(function(payload)
 		if typeof(payload) ~= "table" then return end
 		State.OwnedWeapons = payload.OwnedWeapons or {}
 		State.WeaponSlots = payload.WeaponSlots or State.WeaponSlots
 		State.EquippedWeapon = payload.EquippedWeapon
+	end)
+end
+if ShotResolved then
+	ShotResolved.OnClientEvent:Connect(function(shooter)
+		if shooter == LocalPlayer then
+			State.ResolvedCount += 1
+			DiagLabel:Set(string.format("Shot Diag: Sent %d | Resolved %d", State.SentCount, State.ResolvedCount))
+		end
 	end)
 end
 if AnimalNotice then
@@ -613,7 +630,7 @@ RunService.RenderStepped:Connect(function()
 	if FovCircle then
 		FovCircle.Position = center
 		FovCircle.Radius = State.FovRadius
-		FovCircle.Visible = State.ShowFov and (State.SilentAim or State.Aimbot or State.HitAura)
+		FovCircle.Visible = State.ShowFov and (State.SilentAim or State.Aimbot or State.AutoFire)
 	end
 
 	if State.Aimbot then
@@ -621,6 +638,34 @@ RunService.RenderStepped:Connect(function()
 		if pos and Camera then
 			local desired = CFrame.lookAt(Camera.CFrame.Position, pos)
 			Camera.CFrame = Camera.CFrame:Lerp(desired, math.clamp(State.AimbotSmooth, 0.05, 1))
+		end
+	end
+end)
+
+-- Smart Auto-Fire Loop
+local fireAccum = 0
+RunService.Heartbeat:Connect(function(dt)
+	if not State.AutoFire or not RequestFireWeapon then
+		fireAccum = 0
+		return
+	end
+	if State.RequireEquippedTool and not getEquippedWeaponConfig() then
+		return
+	end
+
+	local interval = getEffectiveAutoFireInterval()
+	fireAccum += dt
+	if fireAccum >= interval then
+		fireAccum = 0
+		local _, pos = findBestAnimalInFov(State.AutoFirePart)
+		if pos then
+			local ok = pcall(function()
+				RequestFireWeapon:FireServer(pos)
+			end)
+			if ok then
+				State.SentCount += 1
+				DiagLabel:Set(string.format("Shot Diag: Sent %d | Resolved %d", State.SentCount, State.ResolvedCount))
+			end
 		end
 	end
 end)
@@ -636,22 +681,6 @@ RunService.Stepped:Connect(function()
 	if State.Noclip then
 		for _, part in ipairs(char:GetDescendants()) do
 			if part:IsA("BasePart") then part.CanCollide = false end
-		end
-	end
-end)
-
--- HitAura Loop
-task.spawn(function()
-	while true do
-		local rate = math.max(1, State.HitAuraTickRate)
-		task.wait(1 / rate)
-		if State.HitAura and RequestFireWeapon then
-			local _, pos = findBestAnimalInFov(State.HitAuraPart)
-			if pos then
-				pcall(function()
-					RequestFireWeapon:FireServer(pos)
-				end)
-			end
 		end
 	end
 end)
