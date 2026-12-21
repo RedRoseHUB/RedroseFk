@@ -1,0 +1,875 @@
+--[[
+	RedroseHub | Build A Forest House (Rayfield UI)
+]]
+
+if game.GameId ~= 10777339959 then return end
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local CHANGELOG = {
+	{"2026-12-09", "Extras: automatic reconnect removed; reload picks up fresh state."},
+	{"2026-12-08", "Reloading after a teleport uses current session state."},
+	{"2026-12-05", "Released."},
+}
+
+local function set3d(on)
+	local RunS3 = game:GetService("RunService")
+	pcall(RunS3.Set3dRenderingEnabled, RunS3, on)
+	local G = getgenv and getgenv() or _G
+	if on then
+		if G.RedroseBlack then pcall(G.RedroseBlack.Destroy, G.RedroseBlack) G.RedroseBlack = nil end
+		return
+	end
+	if G.RedroseBlack and G.RedroseBlack.Parent then return end
+	pcall(function()
+		local ok, root = pcall(function() return gethui and gethui() end)
+		local sg = Instance.new("ScreenGui")
+		sg.Name = "RedroseBlack"
+		sg.IgnoreGuiInset = true
+		sg.ResetOnSpawn = false
+		sg.DisplayOrder = -1
+		local f = Instance.new("Frame")
+		f.Size = UDim2.fromScale(1, 1)
+		f.BackgroundColor3 = Color3.new(0, 0, 0)
+		f.BorderSizePixel = 0
+		f.Parent = sg
+		sg.Parent = ok and root or game:GetService("CoreGui")
+		G.RedroseBlack = sg
+	end)
+end
+
+local G = getgenv and getgenv() or _G
+if G.HBFH and G.HBFH.Unload then pcall(G.HBFH.Unload) end
+local H = {conns = {}, insts = {}, alive = true, paused = false, queued = false}
+G.HBFH = H
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local Http = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
+local RunS = game:GetService("RunService")
+
+while not Players.LocalPlayer do task.wait() end
+local LP = Players.LocalPlayer
+
+local okHui, HUI = pcall(function() return gethui and gethui() end)
+if not (okHui and HUI) then HUI = game:GetService("CoreGui") end
+
+local function conn(sig, f)
+	local c = sig:Connect(function(...) pcall(f, ...) end)
+	H.conns[#H.conns + 1] = c
+	return c
+end
+
+local function inst(cls, p, parent)
+	local i = Instance.new(cls)
+	for k, v in pairs(p or {}) do i[k] = v end
+	if parent then i.Parent = parent end
+	return i
+end
+
+local function loop(dt, f)
+	task.spawn(function()
+		while H.alive do
+			if not H.paused then pcall(f) end
+			task.wait(type(dt) == "function" and dt() or dt)
+		end
+	end)
+end
+
+local S = {
+	AutoBuild = false, MoveToWork = true, AutoNext = false, NextMode = "Next house", AutoStart = false, StartHouse = "Next unbuilt",
+	StepESP = true,
+	AutoUpgrade = false, UpgradeGroup = "All",
+	AutoDaily = true, AutoPlaytime = true, AutoSpin = true, EquipBest = true, AutoClassLevel = false,
+	WalkSpeed = false, Speed2 = 30, InfJump = false, Noclip = false,
+	Panel = true, Notify = true, AntiAFK = true, No3D = false,
+}
+
+local CFG = "RedroseForestHouse.json"
+pcall(function()
+	if isfile and readfile and isfile(CFG) then
+		local t = Http:JSONDecode(readfile(CFG))
+		for k, v in pairs(t) do
+			if S[k] ~= nil and type(v) == type(S[k]) then S[k] = v end
+		end
+	end
+end)
+H.S = S
+
+local function save()
+	pcall(function()
+		if writefile then writefile(CFG, Http:JSONEncode(S)) end
+	end)
+end
+
+local Rayfield
+do
+	local urls = {
+		"https://sirius.menu/rayfield",
+		"https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua",
+	}
+	for _, u in ipairs(urls) do
+		local ok, lib = pcall(function() return loadstring(game:HttpGet(u))() end)
+		if ok and type(lib) == "table" and lib.CreateWindow then
+			Rayfield = lib
+			break
+		end
+	end
+end
+
+if not Rayfield then
+	warn("[RedroseHub] Rayfield UI gagal dimuat.")
+	return
+end
+
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHub | Build A Forest House",
+	LoadingTitle = "RedroseHub",
+	LoadingSubtitle = "Build A Forest House",
+	ConfigurationSaving = { Enabled = false },
+	KeySystem = false,
+})
+
+local function notify(title, content)
+	if not S.Notify then return end
+	pcall(function()
+		Rayfield:Notify({
+			Title = title,
+			Content = content,
+			Duration = 3.5,
+		})
+	end)
+end
+
+local Gui = inst("ScreenGui", {
+	Name = "RedroseHubOverlays_" .. math.random(1e5, 1e6),
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	DisplayOrder = 50,
+}, HUI)
+H.insts[#H.insts + 1] = Gui
+
+local function HubBody()
+	local GOLD = Color3.fromRGB(255, 205, 90)
+	local ACCENT = Color3.fromRGB(239, 151, 157)
+
+	local function side(fn, ...)
+		local res
+		task.spawn(function(...) res = table.pack(pcall(fn, ...)) end, ...)
+		local t0 = os.clock()
+		while not res do
+			if os.clock() - t0 > 15 then return nil end
+			task.wait()
+		end
+		if not res[1] then return nil end
+		return table.unpack(res, 2, res.n)
+	end
+
+	local FH = RS:WaitForChild("ForestHouse", 30)
+	local Remotes = FH:WaitForChild("Remotes", 10)
+	local Act, Request, Party, BuyUpgrade =
+		Remotes:WaitForChild("Act"),
+		Remotes:WaitForChild("Request"),
+		Remotes:WaitForChild("Party"),
+		Remotes:WaitForChild("BuyUpgrade")
+	local Config = side(require, FH:WaitForChild("Config"))
+
+	local function treeCutter()
+		local m = LP:FindFirstChild("PlayerScripts") and LP.PlayerScripts:FindFirstChild("ForestHouseClient")
+		m = m and m:FindFirstChild("TreeCutter")
+		return m and side(require, m)
+	end
+
+	local function hrp() local c = LP.Character return c and c:FindFirstChild("HumanoidRootPart") end
+	local function site() return workspace:FindFirstChild("BuildSite") end
+	local function A(k) local b = site() return b and b:GetAttribute(k) end
+	local function P(k) return LP:GetAttribute(k) end
+	local function inLobby() return FH:GetAttribute("Mode") == "Lobby" end
+	local function building() local b = site() return b and (A("HouseId") or "") ~= "" and not inLobby() end
+	local function money() return P("Money") or 0 end
+
+	local function fmt(n)
+		n = math.floor(n or 0)
+		local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+		return (n < 0 and "-" or "") .. s
+	end
+
+	local function pivot(o)
+		if o:IsA("BasePart") then return o.Position end
+		local ok, cf = pcall(o.GetPivot, o)
+		return ok and cf.Position or nil
+	end
+
+	local function firstPart(o)
+		return o:IsA("BasePart") and o or o:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	local function freeHouses()
+		local t = {}
+		for _, h in ipairs(Config and Config.Houses or {}) do
+			if h.Available and (not h.Robux or P("House_" .. h.Id) == true) then t[#t + 1] = h end
+		end
+		return t
+	end
+
+	local function houseByName(n)
+		for _, h in ipairs(freeHouses()) do if h.Name == n then return h end end
+	end
+
+	local function isFree(id)
+		for _, h in ipairs(freeHouses()) do if h.Id == id then return true end end
+		return false
+	end
+
+	local run = {money0 = money(), t0 = os.clock(), acts = 0, houses = 0, steps = 0, status = "Idle", lastStep = A("StepIndex"), lastHouse = A("HouseId")}
+	H.run = run
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+
+	local function goNear(pos, d)
+		local root = hrp()
+		if not (root and pos) or not S.MoveToWork then return end
+		if (root.Position - pos).Magnitude <= d + 1 then return end
+		local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+		flat = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(1, 0, 0)
+		local stand = pos + flat * math.max(d - 3, 2)
+		local b = site()
+		rp.FilterDescendantsInstances = {LP.Character, b and b:FindFirstChild("Ghosts"), b and b:FindFirstChild("Targets")}
+		local hit = workspace:Raycast(Vector3.new(stand.X, pos.Y + 12, stand.Z), Vector3.new(0, -40, 0), rp)
+		local y = hit and hit.Position.Y + 3.2 or pos.Y + 3
+		root.CFrame = CFrame.new(Vector3.new(stand.X, y, stand.Z), Vector3.new(pos.X, y, pos.Z))
+		root.AssemblyLinearVelocity = Vector3.zero
+		task.wait(0.1)
+	end
+
+	local function fire(obj, pos, look)
+		local root = hrp()
+		look = look or root and (pos - root.Position).Unit or workspace.CurrentCamera.CFrame.LookVector
+		Act:FireServer(A("StepIndex"), obj, pos, look)
+		run.acts += 1
+	end
+
+	local designs = {}
+	local function design()
+		local n = A("CarveDesign") or ""
+		if n == "" then return nil end
+		if designs[n] == nil then
+			local m = FH:FindFirstChild(n)
+			designs[n] = m and m:IsA("ModuleScript") and side(require, m) or false
+		end
+		return designs[n] or nil
+	end
+
+	local function scanEarth()
+		local d, b = design(), site()
+		local E = b and b.Props:FindFirstChild("Earth")
+		if not (d and E) then return {} end
+		local allow = {}
+		for i, v in (A("CarveAllowed") or ""):gmatch("(%d+):(%-?[%d%.]+)") do
+			allow[tonumber(i)] = math.min(allow[tonumber(i)] or math.huge, tonumber(v))
+		end
+		if next(allow) == nil then return {} end
+		local buf
+		local cl = E:FindFirstChild("Classes")
+		if cl then
+			local parts = {}
+			for i = 1, cl:GetAttribute("Pieces") or 0 do
+				local v = cl:FindFirstChild(tostring(i))
+				parts[i] = v and v.Value or ""
+			end
+			local ok, r = pcall(function()
+				local ES = game:GetService("EncodingService")
+				return ES:DecompressBuffer(ES:Base64Decode(buffer.fromstring(table.concat(parts))), Enum.CompressionAlgorithm.Zstd)
+			end)
+			if ok and buffer.len(r) == d.NX * d.NY * d.NZ then buf = r end
+		end
+		local V, O, NX, NY, NZ = d.VOXEL, d.ORIGIN, d.NX, d.NY, d.NZ
+		local DIRS, probe = {Vector3.yAxis, -Vector3.xAxis, Vector3.xAxis, -Vector3.zAxis, Vector3.zAxis}, Vector3.one * V * 0.4
+		local op = OverlapParams.new()
+		op.FilterType = Enum.RaycastFilterType.Include
+		op.FilterDescendantsInstances = {E}
+		local out, n = {}, 0
+		for _, p in ipairs(E:GetChildren()) do
+			if p:IsA("BasePart") then
+				local lo, hi = p.Position - p.Size / 2, p.Position + p.Size / 2
+				local x0, x1 = math.max(0, math.ceil((lo.X - O.X) / V - 0.5)), math.min(NX - 1, math.floor((hi.X - O.X) / V - 0.5))
+				local y0, y1 = math.max(0, math.ceil((lo.Y - O.Y) / V - 0.5)), math.min(NY - 1, math.floor((hi.Y - O.Y) / V - 0.5))
+				local z0, z1 = math.max(0, math.ceil((lo.Z - O.Z) / V - 0.5)), math.min(NZ - 1, math.floor((hi.Z - O.Z) / V - 0.5))
+				local found, side_
+				for y = y1, y0, -1 do
+					local cy = O.Y + (y + 0.5) * V
+					for z = z0, z1 do
+						for x = x0, x1 do
+							if x == x0 or x == x1 or y == y1 or z == z0 or z == z1 then
+								local c = buf and buffer.readu8(buf, x + NX * (z + NZ * y)) or d.ClassAt(x, y, z)
+								local m = allow[c]
+								if m and m < cy then
+									local v = Vector3.new(O.X + (x + 0.5) * V, cy, O.Z + (z + 0.5) * V)
+									for i, dir in ipairs(DIRS) do
+										local edge = (i == 1 and y == y1) or (i == 2 and x == x0) or (i == 3 and x == x1) or (i == 4 and z == z0) or (i == 5 and z == z1)
+										if edge and #workspace:GetPartBoundsInBox(CFrame.new(v + dir * V), probe, op) == 0 then
+											found, side_ = v, dir
+											break
+										end
+									end
+									if found then break end
+								end
+							end
+							n += 1
+							if n % 40000 == 0 then task.wait() end
+						end
+						if found then break end
+					end
+					if found then break end
+				end
+				if found then out[#out + 1] = {obj = p, pos = found, open = side_} end
+			end
+		end
+		return out
+	end
+
+	local earth = {list = {}, at = 0}
+	local tries, skip, lastDone = {}, {}, nil
+	local LIMIT = {Place = 4, Brush = 30, Chop = 40, Carve = 8}
+
+	local function pickNearest(list, biggest)
+		local root = hrp()
+		local best, bd
+		for _, t in ipairs(list) do
+			if not (skip[t.obj] and skip[t.obj] > os.clock()) then
+				local d = biggest and -(t.obj.Size.X * t.obj.Size.Y * t.obj.Size.Z) or root and (t.pos - root.Position).Magnitude or 0
+				if not bd or d < bd then best, bd = t, d end
+			end
+		end
+		return best
+	end
+
+	local function targets(mech)
+		local b = site()
+		local out = {}
+		if mech == "Place" or mech == "Brush" then
+			for _, g in ipairs(b.Ghosts:GetChildren()) do
+				local part = firstPart(g)
+				if part then out[#out + 1] = {obj = mech == "Brush" and part or g, pos = part.Position} end
+			end
+		elseif mech == "Chop" then
+			for _, t in ipairs(b.Targets:GetChildren()) do
+				local p = pivot(t)
+				if p then out[#out + 1] = {obj = t, pos = p} end
+			end
+		elseif mech == "Carve" then
+			if os.clock() - earth.at > 1.5 then
+				earth.at = os.clock()
+				earth.list = side(scanEarth) or {}
+			end
+			out = earth.list
+		end
+		return out
+	end
+
+	local function grabSupply()
+		local b = site()
+		local pile = b.Piles:FindFirstChild(A("Supply") or "")
+		if not pile then return false end
+		local cf = pile:GetBoundingBox()
+		run.status = "Grabbing " .. tostring(A("ItemLabel") or A("Supply"))
+		goNear(cf.Position, 12)
+		fire(pile, cf.Position)
+		task.wait(0.4)
+		return true
+	end
+
+	local function buildTick()
+		if not (S.AutoBuild and building()) or A("Complete") then return end
+		local b = site()
+		local mech = A("Mechanic")
+		local done = A("Done")
+		if done ~= lastDone then lastDone = done tries = {} end
+		if (A("Supply") or "") ~= "" and (P("Carry") or 0) <= 0 then grabSupply() return end
+		local t = pickNearest(targets(mech), mech == "Carve")
+		if not t then
+			run.status = mech == "Carve" and "Looking for earth to dig…" or "Waiting for the next piece…"
+			return
+		end
+		local obj, pos, look = t.obj, t.pos, nil
+		if mech == "Chop" then
+			if obj.Name == "ChopTree" then
+				local root = hrp()
+				local flat = root and Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z) or Vector3.new(1, 0, 0)
+				flat = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(1, 0, 0)
+				local hitPos = pos + Vector3.new(0, 2.5, 0) + flat * 0.9
+				local TC = treeCutter()
+				local aim = TC and side(TC.AimPoint, obj, hitPos)
+				pos = aim or hitPos
+			end
+			goNear(pos, 6)
+		elseif mech == "Carve" then
+			local root, ch = hrp(), LP.Character
+			if root and S.MoveToWork then
+				local stand
+				if t.open and math.abs(t.open.Y) < 0.5 then
+					stand = pos + t.open * 3 + Vector3.new(0, 1.5, 0)
+				else
+					local flat = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+					stand = pos + (flat.Magnitude > 0.1 and flat.Unit or Vector3.xAxis) * 3 + Vector3.new(0, 3.5, 0)
+				end
+				if (root.Position - stand).Magnitude > 2 then
+					root.CFrame = CFrame.new(stand, Vector3.new(pos.X, stand.Y, pos.Z))
+					root.AssemblyLinearVelocity = Vector3.zero
+					task.wait(0.15)
+				end
+			end
+			local head = ch and ch:FindFirstChild("Head")
+			local E = b.Props:FindFirstChild("Earth")
+			if head and E then
+				rp.FilterDescendantsInstances = {ch, b:FindFirstChild("Ghosts")}
+				look = (pos - head.Position).Unit
+				local hit = workspace:Raycast(head.Position, look * 30, rp)
+				if hit and hit.Instance:IsDescendantOf(E) then
+					obj, pos = hit.Instance, hit.Position + look * (A("CarveBite") or 0.25)
+				end
+			end
+		else
+			goNear(pos, 22)
+		end
+		run.status = string.format("%s · %s", tostring(A("Title") or mech), mech == "Carve" and "digging" or mech == "Chop" and "chopping" or mech == "Brush" and "working" or "placing")
+		fire(obj, pos, look)
+		tries[t.obj] = (tries[t.obj] or 0) + 1
+		if tries[t.obj] >= (LIMIT[mech] or 6) then
+			skip[t.obj] = os.clock() + 8
+			tries[t.obj] = 0
+		end
+	end
+
+	task.spawn(function()
+		while H.alive do
+			if not H.paused then pcall(buildTick) end
+			local rate = A("TickRate") or 0.3
+			if A("Tool") == "Axe" and A("Mechanic") == "Chop" then rate = math.max(rate, 0.56) end
+			task.wait(rate)
+		end
+	end)
+
+	loop(1, function()
+		local step, house = A("StepIndex"), A("HouseId")
+		if step ~= run.lastStep then
+			if run.lastStep and step and step > run.lastStep then run.steps += 1 end
+			run.lastStep = step
+			skip = {}
+			tries = {}
+			earth.at = 0
+		end
+		if house ~= run.lastHouse then run.lastHouse = house skip = {} end
+	end)
+
+	do
+		local doneAt, lastAsk
+		loop(1, function()
+			if not (building() and A("Complete")) then doneAt = nil return end
+			if not doneAt then
+				doneAt = os.clock()
+				run.houses += 1
+				notify("RedroseHub", "House finished!")
+			end
+			if not S.AutoNext or os.clock() - doneAt < 4 or (lastAsk and os.clock() - lastAsk < 12) then return end
+			lastAsk = os.clock()
+			if S.NextMode == "Back to camp" then Request:FireServer("Lobby") return end
+			local nxt = S.NextMode == "Build it again" and A("HouseId") or A("NextHouse")
+			if S.NextMode == "Next house" and nxt and isFree(nxt) then Request:FireServer("NextHouse") return end
+			if not (nxt and isFree(nxt)) then
+				local f = freeHouses()[1]
+				nxt = f and f.Id
+			end
+			if nxt then Request:FireServer("BuildHouse", nxt) end
+		end)
+	end
+
+	do
+		local lastTry
+		loop(2, function()
+			if not (S.AutoStart and inLobby()) or (lastTry and os.clock() - lastTry < 20) then return end
+			local h = houseByName(S.StartHouse) or freeHouses()[1]
+			if not h then return end
+			lastTry = os.clock()
+			run.status = "Starting " .. h.Name .. "…"
+			Party:FireServer("Create", h.Id, 1, false)
+			task.wait(1.5)
+			Party:FireServer("Start")
+		end)
+	end
+
+	loop(3, function()
+		if not (S.AutoUpgrade and Config) then return end
+		local best, bc
+		for _, u in ipairs(Config.Upgrades) do
+			local grp
+			for _, g in ipairs(Config.UpgradeGroups) do if g.Id == u.Group then grp = g end end
+			if grp and not grp.Hidden and (S.UpgradeGroup == "All" or grp.Name == S.UpgradeGroup) then
+				local lvl = P("U_" .. u.Key) or 0
+				local cost = math.floor(u.BaseCost * u.Growth ^ lvl + 0.5)
+				if lvl < u.Max and cost <= money() and (not bc or cost < bc) then best, bc = u, cost end
+			end
+		end
+		if best then
+			local ok = side(BuyUpgrade.InvokeServer, BuyUpgrade, best.Key)
+			if ok ~= nil then notify("Upgrade", best.Name .. " for $" .. fmt(bc)) end
+		end
+	end)
+
+	do
+		local last = {}
+		local function every(k, s)
+			if last[k] and os.clock() - last[k] < s then return false end
+			last[k] = os.clock()
+			return true
+		end
+		loop(3, function()
+			if S.AutoDaily and P("DailyReady") and every("daily", 30) then
+				Request:FireServer("ClaimDaily")
+				notify("Rewards", "Claimed daily reward")
+			end
+			if S.AutoPlaytime and Config and every("play", 10) then
+				local got = {}
+				for i in (P("PlayClaimed") or ""):gmatch("%d+") do got[tonumber(i)] = true end
+				for i, r in ipairs(Config.Rewards.Playtime) do
+					if not got[i] and (P("PlaySeconds") or 0) >= r.Minutes * 60 then
+						Request:FireServer("ClaimPlaytime", i)
+						notify("Rewards", "Playtime: " .. r.Text)
+						break
+					end
+				end
+			end
+			if S.AutoSpin and (P("ClassSpins") or 0) > 0 and every("spin", 8) then Request:FireServer("ClassSpin") end
+			if Config and every("class", 6) then
+				local owned = {}
+				for k, v in (P("Classes") or ""):gmatch("(%w+):(%d+)") do owned[k] = tonumber(v) end
+				if S.EquipBest then
+					local best, br
+					for k in pairs(owned) do
+						local r = Config.ClassRank[k] or 0
+						if not br or r > br then best, br = k, r end
+					end
+					if best and P("Class") ~= best then Request:FireServer("ClassEquip", best) end
+				end
+				local cur = P("Class")
+				local c = cur and Config.ClassByKey[cur]
+				local lvl = cur and owned[cur]
+				if S.AutoClassLevel and c and lvl and lvl < Config.ClassMaxLevel and money() >= math.floor(c.Cost * 0.4 * lvl + 0.5) then
+					Request:FireServer("ClassLevelUp", cur)
+				end
+			end
+		end)
+	end
+
+	local esp = {}
+	loop(1, function()
+		local want = {}
+		local b = site()
+		if S.StepESP and b and building() and not A("Complete") then
+			local mech = A("Mechanic")
+			local root = hrp()
+			local list = {}
+			if (A("Supply") or "") ~= "" and (P("Carry") or 0) <= 0 then
+				local pile = b.Piles:FindFirstChild(A("Supply"))
+				if pile then list[1] = pile end
+			elseif mech == "Place" or mech == "Brush" then
+				for _, g in ipairs(b.Ghosts:GetChildren()) do list[#list + 1] = g end
+			elseif mech == "Chop" then
+				for _, t in ipairs(b.Targets:GetChildren()) do list[#list + 1] = t end
+			end
+			if root then
+				table.sort(list, function(x, y)
+					return ((pivot(x) or Vector3.zero) - root.Position).Magnitude < ((pivot(y) or Vector3.zero) - root.Position).Magnitude
+				end)
+			end
+			for i = 1, math.min(#list, 25) do want[list[i]] = true end
+		end
+		for o, hl in pairs(esp) do
+			if not want[o] or not o.Parent then pcall(hl.Destroy, hl) esp[o] = nil end
+		end
+		for o in pairs(want) do
+			if not esp[o] then
+				esp[o] = inst("Highlight", {Adornee = o, FillColor = GOLD, FillTransparency = 0.6, OutlineColor = Color3.new(1, 1, 1), DepthMode = Enum.HighlightDepthMode.AlwaysOnTop}, Gui)
+			end
+		end
+	end)
+
+	conn(RunS.Heartbeat, function()
+		local c = LP.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if not h or H.paused then return end
+		if S.WalkSpeed then h.WalkSpeed = S.Speed2 end
+		if S.Noclip then
+			for _, p in ipairs(c:GetDescendants()) do
+				if p:IsA("BasePart") then p.CanCollide = false end
+			end
+		end
+	end)
+
+	conn(UIS.JumpRequest, function()
+		if not S.InfJump or H.paused then return end
+		local h = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+		if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+	end)
+
+	local function tpTo(pos)
+		local root = hrp()
+		if root and pos then root.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0)) end
+	end
+
+	-- Rayfield Tabs
+	local houseNames = {}
+	for _, h in ipairs(freeHouses()) do houseNames[#houseNames + 1] = h.Name end
+	if not houseByName(S.StartHouse) then S.StartHouse = houseNames[1] or "" end
+
+	local TabBuild = Window:CreateTab("Building", 4483362458)
+	TabBuild:Section({Name = "Auto build"})
+	TabBuild:CreateToggle({Name = "Auto build", CurrentValue = S.AutoBuild, Callback = function(v) S.AutoBuild = v save() end})
+	TabBuild:CreateToggle({Name = "Move to the work", CurrentValue = S.MoveToWork, Callback = function(v) S.MoveToWork = v save() end})
+	TabBuild:CreateToggle({Name = "Step ESP", CurrentValue = S.StepESP, Callback = function(v) S.StepESP = v save() end})
+
+	TabBuild:Section({Name = "Houses"})
+	TabBuild:CreateToggle({Name = "Auto next house", CurrentValue = S.AutoNext, Callback = function(v) S.AutoNext = v save() end})
+	TabBuild:CreateDropdown({
+		Name = "After a house",
+		Options = {"Next house", "Build it again", "Back to camp"},
+		CurrentOption = {S.NextMode},
+		Callback = function(v) S.NextMode = type(v) == "table" and v[1] or v save() end,
+	})
+	TabBuild:CreateToggle({Name = "Auto solo start (in camp)", CurrentValue = S.AutoStart, Callback = function(v) S.AutoStart = v save() end})
+	if #houseNames > 0 then
+		TabBuild:CreateDropdown({
+			Name = "House to start",
+			Options = houseNames,
+			CurrentOption = {S.StartHouse},
+			Callback = function(v) S.StartHouse = type(v) == "table" and v[1] or v save() end,
+		})
+	end
+
+	TabBuild:Section({Name = "Live"})
+	local statusLabel = TabBuild:CreateLabel("Idle")
+
+	local TabMoney = Window:CreateTab("Money", 4483362458)
+	TabMoney:Section({Name = "Upgrades"})
+	TabMoney:CreateToggle({Name = "Auto buy upgrades", CurrentValue = S.AutoUpgrade, Callback = function(v) S.AutoUpgrade = v save() end})
+	TabMoney:CreateDropdown({
+		Name = "Upgrades to buy",
+		Options = {"All", "Shovel", "Building", "Hauling"},
+		CurrentOption = {S.UpgradeGroup},
+		Callback = function(v) S.UpgradeGroup = type(v) == "table" and v[1] or v save() end,
+	})
+	TabMoney:Section({Name = "Rewards"})
+	TabMoney:CreateToggle({Name = "Auto daily reward", CurrentValue = S.AutoDaily, Callback = function(v) S.AutoDaily = v save() end})
+	TabMoney:CreateToggle({Name = "Auto playtime rewards", CurrentValue = S.AutoPlaytime, Callback = function(v) S.AutoPlaytime = v save() end})
+	TabMoney:CreateToggle({Name = "Auto class spin", CurrentValue = S.AutoSpin, Callback = function(v) S.AutoSpin = v save() end})
+	TabMoney:CreateToggle({Name = "Equip your best class", CurrentValue = S.EquipBest, Callback = function(v) S.EquipBest = v save() end})
+	TabMoney:CreateToggle({Name = "Auto level up your class", CurrentValue = S.AutoClassLevel, Callback = function(v) S.AutoClassLevel = v save() end})
+
+	local TabPlayer = Window:CreateTab("Player", 4483362458)
+	TabPlayer:Section({Name = "Movement"})
+	TabPlayer:CreateToggle({Name = "Walk speed", CurrentValue = S.WalkSpeed, Callback = function(v) S.WalkSpeed = v save() end})
+	TabPlayer:CreateSlider({Name = "Speed", Range = {16, 40}, Increment = 1, CurrentValue = S.Speed2, Callback = function(v) S.Speed2 = v save() end})
+	TabPlayer:CreateToggle({Name = "Infinite jump", CurrentValue = S.InfJump, Callback = function(v) S.InfJump = v save() end})
+	TabPlayer:CreateToggle({
+		Name = "Noclip",
+		CurrentValue = S.Noclip,
+		Callback = function(v)
+			S.Noclip = v
+			save()
+			if not S.Noclip and LP.Character then
+				for _, p in ipairs(LP.Character:GetDescendants()) do
+					if p:IsA("BasePart") and p.Name == "HumanoidRootPart" then
+						p.CanCollide = false
+					elseif p:IsA("BasePart") and (p.Name == "Torso" or p.Name == "UpperTorso" or p.Name == "LowerTorso" or p.Name == "Head") then
+						p.CanCollide = true
+					end
+				end
+			end
+		end,
+	})
+	TabPlayer:Section({Name = "Teleports"})
+	TabPlayer:CreateButton({Name = "To the house", Callback = function() local c = A("HouseCenter") if typeof(c) == "Vector3" then tpTo(c) end end})
+	TabPlayer:CreateButton({Name = "To the supply piles", Callback = function() local b = site() local p = b and b.Piles:GetChildren()[1] if p then tpTo(pivot(p) + Vector3.new(0, 0, -6)) end end})
+
+	local TabExtras = Window:CreateTab("Extras", 4483362458)
+	TabExtras:Section({Name = "General"})
+	TabExtras:CreateToggle({Name = "Live panel", CurrentValue = S.Panel, Callback = function(v) S.Panel = v save() end})
+	TabExtras:CreateToggle({Name = "Anti-AFK", CurrentValue = S.AntiAFK, Callback = function(v) S.AntiAFK = v save() end})
+	TabExtras:CreateToggle({Name = "Notifications", CurrentValue = S.Notify, Callback = function(v) S.Notify = v save() end})
+
+	TabExtras:Section({Name = "Performance"})
+	TabExtras:CreateToggle({Name = "Turn off 3D rendering", CurrentValue = S.No3D, Callback = function(v) S.No3D = v save() end})
+
+	local function hop(mode)
+		local TPS = game:GetService("TeleportService")
+		if mode == "rejoin" then
+			notify("Server", "Rejoining…")
+			pcall(TPS.TeleportToPlaceInstance, TPS, game.PlaceId, game.JobId, LP)
+			return
+		end
+		local max = Players.MaxPlayers
+		local lo = max <= 6 and 1 or 2
+		local hi = math.min(5, math.max(lo, math.floor(max / 2)))
+		local picks, cursor, reached = {}, nil, false
+		for _ = 1, 3 do
+			local ok, body = pcall(game.HttpGet, game, "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=" .. (mode == "small" and "Asc" or "Desc") .. "&excludeFullGames=true&limit=100" .. (cursor and ("&cursor=" .. cursor) or ""))
+			local ok2, t = pcall(Http.JSONDecode, Http, ok and body or "")
+			if not (ok2 and type(t) == "table") then break end
+			reached = true
+			for _, sv in ipairs(t.data or {}) do
+				local free = (sv.maxPlayers or 0) - (sv.playing or 0)
+				if sv.id ~= game.JobId and free > 0 and (mode ~= "full" or (free >= lo and free <= hi)) then picks[#picks + 1] = sv end
+			end
+			cursor = t.nextPageCursor
+			if #picks > 0 or not cursor then break end
+		end
+		if not reached then
+			notify("Server", "Couldn't look up servers.")
+			if mode ~= "full" then pcall(TPS.Teleport, TPS, game.PlaceId, LP) end
+			return
+		end
+		if #picks == 0 then notify("Server", "No matching server found.") return end
+		if mode == "small" then table.sort(picks, function(x, y) return (x.playing or 0) < (y.playing or 0) end) end
+		local pick = mode == "small" and picks[1] or picks[math.random(#picks)]
+		pcall(TPS.TeleportToPlaceInstance, TPS, game.PlaceId, pick.id, LP)
+	end
+
+	TabExtras:Section({Name = "Server"})
+	TabExtras:CreateButton({Name = "Rejoin", Callback = function() hop("rejoin") end})
+	TabExtras:CreateButton({Name = "Server hop", Callback = function() hop("any") end})
+	TabExtras:CreateButton({Name = "Join a small server", Callback = function() hop("small") end})
+	TabExtras:CreateButton({Name = "Join a full server", Callback = function() hop("full") end})
+	TabExtras:CreateInput({
+		Name = "Join by server ID",
+		PlaceholderText = "Job ID",
+		RemoveTextAfterFocusLost = false,
+		Callback = function(t)
+			if t and #t > 10 then
+				pcall(game:GetService("TeleportService").TeleportToPlaceInstance, game:GetService("TeleportService"), game.PlaceId, t, LP)
+			end
+		end,
+	})
+	TabExtras:CreateButton({Name = "Copy this server's ID", Callback = function() if setclipboard then setclipboard(game.JobId) notify("Server", "Copied") end end})
+	TabExtras:CreateButton({Name = "Unload", Callback = function() H.Unload() end})
+
+	TabExtras:Section({Name = "Changelog"})
+	for _, e in ipairs(CHANGELOG) do
+		TabExtras:CreateLabel(e[1] .. " — " .. e[2])
+	end
+
+	conn(LP.Idled, function()
+		if not S.AntiAFK then return end
+		local VU = game:GetService("VirtualUser")
+		VU:CaptureController()
+		VU:ClickButton2(Vector2.new())
+	end)
+
+	conn(UIS.InputBegan, function(i, gp)
+		if gp then return end
+		if i.KeyCode == Enum.KeyCode.F6 then
+			H.paused = not H.paused
+			notify("RedroseHub", H.paused and "Paused · F6 to resume" or "Resumed")
+		end
+	end)
+
+	do
+		local r3d
+		loop(1, function()
+			if S.No3D ~= r3d then r3d = S.No3D set3d(not r3d) end
+		end)
+	end
+
+	-- Draggable live panel (no mini toggle)
+	local panel = inst("Frame", {
+		Size = UDim2.fromOffset(0, 0),
+		AutomaticSize = Enum.AutomaticSize.XY,
+		Position = UDim2.new(0, 16, 0.5, -60),
+		BackgroundColor3 = Color3.fromRGB(20, 20, 24),
+		BackgroundTransparency = 0.15,
+		BorderSizePixel = 0,
+		Active = true,
+	}, Gui)
+	inst("UICorner", {CornerRadius = UDim.new(0, 12)}, panel)
+	inst("UIStroke", {Color = ACCENT, Transparency = 0.5}, panel)
+	inst("UIPadding", {PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)}, panel)
+
+	local pl = inst("TextLabel", {
+		Size = UDim2.fromOffset(250, 0),
+		AutomaticSize = Enum.AutomaticSize.XY,
+		BackgroundTransparency = 1,
+		TextColor3 = Color3.fromRGB(242, 238, 230),
+		RichText = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		LineHeight = 1.15,
+	}, panel)
+
+	do
+		local drag, start, from
+		conn(panel.InputBegan, function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				drag, start, from = true, i.Position, panel.Position
+			end
+		end)
+		conn(UIS.InputChanged, function(i)
+			if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+				local d = i.Position - start
+				panel.Position = UDim2.new(from.X.Scale, from.X.Offset + d.X, from.Y.Scale, from.Y.Offset + d.Y)
+			end
+		end)
+		conn(UIS.InputEnded, function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end
+		end)
+	end
+
+	local function clock(s)
+		s = math.max(0, math.floor(s or 0))
+		return s >= 3600 and string.format("%d:%02d:%02d", s // 3600, s // 60 % 60, s % 60) or string.format("%d:%02d", s // 60, s % 60)
+	end
+
+	task.spawn(function()
+		while H.alive do
+			pcall(function()
+				local lines = {}
+				if building() then
+					lines[#lines + 1] = string.format("<b>%s</b> · step %d/%d", tostring(A("HouseName") or A("HouseId")), A("StepIndex") or 0, A("StepCount") or 0)
+					lines[#lines + 1] = string.format("%s (%s, %s)", tostring(A("Title") or "—"), tostring(A("Mechanic") or "?"), tostring(A("Tool") or "?"))
+					local total = A("Total") or 0
+					if total > 0 then lines[#lines + 1] = string.format("Progress %d/%d (%d%%)", A("Done") or 0, total, math.floor((A("Done") or 0) / total * 100)) end
+					if (A("Supply") or "") ~= "" then lines[#lines + 1] = string.format("Carrying %d/%d %s", P("Carry") or 0, P("CarryMax") or 0, tostring(A("ItemLabel") or "")) end
+					if A("Complete") then lines[#lines + 1] = "<b>House finished!</b>" end
+				else
+					lines[#lines + 1] = inLobby() and "<b>In camp</b>" or "Waiting for a house…"
+				end
+				local earned = money() - run.money0
+				local hrs = (os.clock() - run.t0) / 3600
+				lines[#lines + 1] = string.format("Cash $%s (+%s) · $%s/h", fmt(money()), fmt(earned), fmt(hrs > 0.01 and earned / hrs or 0))
+				lines[#lines + 1] = string.format("Session: %d steps · %d houses · %s", run.steps, run.houses, clock(os.clock() - run.t0))
+				if S.AutoBuild then lines[#lines + 1] = "Doing: " .. run.status end
+				panel.Visible = S.Panel
+				pl.Text = "<b>RedroseHub</b>" .. (H.paused and " · <b>paused</b>" or "") .. "\n" .. table.concat(lines, "\n")
+				statusLabel:Set(table.concat(lines, " | "))
+			end)
+			task.wait(0.5)
+		end
+	end)
+
+	function H.Unload()
+		H.alive = false
+		set3d(true)
+		for _, hl in pairs(esp) do pcall(hl.Destroy, hl) end
+		for _, c in ipairs(H.conns) do pcall(c.Disconnect, c) end
+		for _, i in ipairs(H.insts) do pcall(i.Destroy, i) end
+		pcall(Gui.Destroy, Gui)
+		pcall(function() Rayfield:Destroy() end)
+		if G.HBFH == H then G.HBFH = nil end
+	end
+
+	H.debug = {run = run, earth = earth, scan = function() return side(scanEarth) end, targets = targets}
+	notify("RedroseHub", "Loaded · F6 = pause")
+end
+
+HubBody()
