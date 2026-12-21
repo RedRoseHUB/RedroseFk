@@ -1,0 +1,659 @@
+--[[
+	RedroseHub Loader · v1.6.0 (WindUI)
+	Registry-backed hub for supported games on PasteBlox
+]]
+
+local SCRIPT_VERSION = "v1.6.0"
+local LOADER_VERSION = SCRIPT_VERSION
+local HUB_NAME = "RedroseHub"
+local LOADER_SLUG = "kj2hgxs6kx"
+local REGISTRY_SLUG = "zerp2wvsxf"
+local PASTEBLOX_RAW = "https://pasteblox.com/raw/"
+local CONFIG_FILE = "RedroseHubLoader.config.json"
+
+if not game:IsLoaded() then
+	pcall(function()
+		game.Loaded:Wait()
+	end)
+end
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+
+local localPlayer = Players.LocalPlayer
+if not localPlayer then
+	pcall(function()
+		local deadline = os.clock() + 10
+		localPlayer = Players.LocalPlayer
+		while not localPlayer and os.clock() < deadline do
+			task.wait(0.1)
+			localPlayer = Players.LocalPlayer
+		end
+	end)
+end
+
+local FALLBACK_REGISTRY = {
+	schemaVersion = 1,
+	hubName = "RedroseHub",
+	announcement = "",
+	logo = "https://raw.githubusercontent.com/XennxieXia/roooooblo0xx/main/images.jpeg",
+	games = {
+		{
+			id = "martial-arts-world",
+			name = "Martial Arts World",
+			universeId = 10767876753,
+			places = { 81839945715364 },
+			defaultTier = "public",
+			tiers = { public = { slug = "vv49ymnutd", label = "Public" } },
+			addedAt = 1794575099,
+		},
+		{
+			id = "origin",
+			name = "Origin",
+			universeId = 10770138363,
+			places = { 110188171384837 },
+			defaultTier = "public",
+			tiers = { public = { slug = "fehgujpxwn", label = "Public" } },
+			addedAt = 1794943043,
+		},
+		{
+			id = "cultivation-unbound",
+			name = "Cultivation Unbound",
+			universeId = 10419211403,
+			places = { 110725234112010 },
+			defaultTier = "public",
+			tiers = { public = { slug = "segxsu58pa", label = "Public" } },
+			addedAt = 1795138332,
+			hot = true,
+		},
+		{
+			id = "slime-isekai",
+			name = "Slime Rebirth (Slime Isekai)",
+			universeId = 10772985974,
+			places = { 96794045331892, 137719364932032, 78879430713788 },
+			defaultTier = "public",
+			tiers = { public = { slug = "4wae8s43d9", label = "Public" } },
+			addedAt = 1795424469,
+		},
+		{
+			id = "fish-an-anime-rng",
+			name = "Fish an Anime RNG",
+			universeId = 9582986239,
+			places = { 74729868188364 },
+			defaultTier = "public",
+			tiers = { public = { slug = "yvbjnavzc7", label = "Public" } },
+			addedAt = 1795503352,
+		},
+		{
+			id = "start-your-blue-lock",
+			name = "Start Your Blue Lock Career!",
+			universeId = 10765525876,
+			places = { 138460405368255 },
+			defaultTier = "public",
+			tiers = {
+				public = { slug = "cyrkzb5xfb", label = "Public" },
+				vip = { slug = "ms8axg3u2j", label = "VIP" },
+			},
+			addedAt = 1795750669,
+			hot = true,
+		},
+		{
+			id = "dueling-grounds",
+			name = "Dueling Grounds",
+			universeId = 9051406594,
+			places = { 94217045453265 },
+			defaultTier = "public",
+			tiers = { public = { slug = "3vy3qn4mh5", label = "Public" } },
+			addedAt = 1793970131,
+		},
+		{
+			id = "arise-a-shadow",
+			name = "+1 Arise a Shadow",
+			universeId = 10773315952,
+			places = { 100162630501347, 126378022671872 },
+			defaultTier = "public",
+			tiers = { public = { slug = "dg8y2x97z3", label = "Public" } },
+			addedAt = 1796290491,
+		},
+		{
+			id = "animemon",
+			name = "Animemon",
+			universeId = 10775161240,
+			places = { 119054758278810 },
+			defaultTier = "public",
+			tiers = { public = { slug = "qvj3junf52", label = "Public" } },
+			addedAt = 1796227511,
+		},
+		{
+			id = "pixel-blue-lock",
+			name = "Pixel Blue Lock",
+			universeId = 10771765137,
+			places = { 99094629015575 },
+			defaultTier = "public",
+			tiers = { public = { slug = "s2runj72aw", label = "Public" } },
+			addedAt = 1796143260,
+		},
+		{
+			id = "slayer-evolution",
+			name = "+1 Slayer Evolution",
+			universeId = 10774392377,
+			places = { 74393633879893, 106083035724416, 121335269607632 },
+			defaultTier = "public",
+			tiers = { public = { slug = "wncjaf2s8c", label = "Public" } },
+			addedAt = 1796404602,
+		},
+		{
+			id = "anime-pixel-legends",
+			name = "Anime Pixel Legends",
+			universeId = 10774764208,
+			places = { 127888232241302 },
+			defaultTier = "public",
+			tiers = { public = { slug = "skmtawa9nk", label = "Public" } },
+			addedAt = 1796457882,
+		},
+		{
+			id = "tale-of-cultivation",
+			name = "Tale of Cultivation",
+			universeId = 10310616158,
+			places = { 132149821832641 },
+			defaultTier = "public",
+			tiers = { public = { slug = "9bbdby398a", label = "Public" } },
+			addedAt = 1796548108,
+		},
+	},
+}
+
+local function getEnv()
+	if type(getgenv) == "function" then
+		local ok, env = pcall(getgenv)
+		if ok and type(env) == "table" then
+			return env
+		end
+	end
+	return _G
+end
+
+local env = getEnv()
+if env.__RedroseHubLoaderRunning then
+	warn(string.format("[%s Loader %s] Already loading...", HUB_NAME, SCRIPT_VERSION))
+	return
+end
+
+local WindUI
+do
+	local sources = {
+		"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+		"https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+	}
+	for _, url in ipairs(sources) do
+		local ok, res = pcall(function()
+			return loadstring(game:HttpGet(url))()
+		end)
+		if ok and type(res) == "table" then
+			WindUI = res
+			break
+		end
+	end
+end
+
+if not WindUI then
+	warn("[RedroseHub] Failed to load WindUI.")
+	return
+end
+
+local function notify(title, content, duration)
+	pcall(function()
+		WindUI:Notify({
+			Title = title,
+			Content = content,
+			Duration = duration or 3.5,
+		})
+	end)
+end
+
+local runtime = type(env.RedroseHubConfig) == "table" and env.RedroseHubConfig or {}
+local function validTier(v)
+	return v == "public" or v == "vip"
+end
+
+local runtimeTier = validTier(runtime.tier) and runtime.tier or nil
+local openOnStart = type(runtime.openHub) == "boolean" and runtime.openHub or nil
+
+local config = {
+	autoLoad = false,
+	preferredTier = "public",
+	perGameTier = {},
+	favorites = {},
+}
+
+pcall(function()
+	if type(isfile) == "function" and type(readfile) == "function" and isfile(CONFIG_FILE) then
+		local saved = HttpService:JSONDecode(readfile(CONFIG_FILE))
+		if type(saved) == "table" then
+			if type(saved.autoLoad) == "boolean" then config.autoLoad = saved.autoLoad end
+			if validTier(saved.preferredTier) then config.preferredTier = saved.preferredTier end
+			if type(saved.favorites) == "table" then
+				for id, fav in pairs(saved.favorites) do
+					if type(id) == "string" and fav == true then config.favorites[id] = true end
+				end
+			end
+			if type(saved.perGameTier) == "table" then
+				for id, tier in pairs(saved.perGameTier) do
+					if type(id) == "string" and type(tier) == "string" and tier ~= "" then
+						config.perGameTier[id] = tier
+					end
+				end
+			end
+		end
+	end
+end)
+
+if type(runtime.autoLoad) == "boolean" then
+	config.autoLoad = runtime.autoLoad
+end
+
+local function saveConfig()
+	pcall(function()
+		if type(writefile) == "function" then
+			writefile(CONFIG_FILE, HttpService:JSONEncode(config))
+		end
+	end)
+end
+
+local function nonempty(v)
+	return type(v) == "string" and v:find("%S") ~= nil
+end
+
+local function trimmed(v)
+	return type(v) == "string" and v:match("^%s*(.-)%s*$") or ""
+end
+
+local function validId(v)
+	return type(v) == "number" and v > 0 and v < math.huge and v % 1 == 0
+end
+
+local function isArray(v)
+	if type(v) ~= "table" then return false end
+	local count = 0
+	for k in pairs(v) do
+		if not validId(k) or k > #v then return false end
+		count += 1
+	end
+	return count == #v
+end
+
+local function validateRegistry(value)
+	if type(value) ~= "table" or value.schemaVersion ~= 1 or not isArray(value.games) or #value.games == 0 then
+		return nil
+	end
+	local ids = {}
+	for _, item in ipairs(value.games) do
+		if type(item) ~= "table" or not nonempty(item.id) or ids[item.id] or not nonempty(item.name) then
+			return nil
+		end
+		ids[item.id] = true
+		local status = trimmed(item.status):lower()
+		item.status = (status == "updating" or status == "patched") and status or "working"
+		item.hot = item.hot == true
+		if type(item.tiers) ~= "table" then return nil end
+		local count = 0
+		for k, t in pairs(item.tiers) do
+			if not nonempty(k) or type(t) ~= "table" or not nonempty(t.slug) then return nil end
+			count += 1
+		end
+		if count == 0 then return nil end
+	end
+	value.announcement = trimmed(value.announcement)
+	return value
+end
+
+local function extractRegistryJson(raw)
+	if type(raw) ~= "string" then return nil end
+	local t = raw:match("^%s*(.-)%s*$")
+	if t:sub(1, 1) == "{" then return t end
+	local _, embedded = raw:match("return%s*%[(=*)%[(.-)%]%1%]")
+	return embedded and embedded:match("^%s*(.-)%s*$") or nil
+end
+
+local registry = validateRegistry(FALLBACK_REGISTRY)
+local registrySource = "Bundled"
+
+local registryUrl = nonempty(runtime.registryUrl) and runtime.registryUrl
+	or (nonempty(REGISTRY_SLUG) and (PASTEBLOX_RAW .. REGISTRY_SLUG) or nil)
+
+local loaderUrl = nonempty(runtime.loaderUrl) and runtime.loaderUrl
+	or (PASTEBLOX_RAW .. LOADER_SLUG)
+
+local function fetchRegistry(url)
+	return pcall(function()
+		local payload = assert(extractRegistryJson(game:HttpGet(url)), "Invalid registry JSON")
+		return assert(validateRegistry(HttpService:JSONDecode(payload)), "Invalid registry schema")
+	end)
+end
+
+if registryUrl then
+	for attempt = 1, 2 do
+		local ok, res = fetchRegistry(registryUrl)
+		if ok then
+			registry = res
+			registrySource = "Live"
+			break
+		end
+		if attempt < 2 then task.wait(0.5) end
+	end
+end
+
+local gameId, placeId = game.GameId, game.PlaceId
+local byUniverse, byPlace, byId = {}, {}, {}
+local currentEntry
+
+local function indexRegistry()
+	table.clear(byUniverse)
+	table.clear(byPlace)
+	table.clear(byId)
+	for _, item in ipairs(registry.games) do
+		byId[item.id] = item
+		if item.universeId then byUniverse[item.universeId] = item end
+		for _, place in ipairs(item.places or {}) do byPlace[place] = item end
+	end
+	currentEntry = byUniverse[gameId] or byPlace[placeId]
+end
+indexRegistry()
+
+local function tierKeys(item)
+	local keys = {}
+	for k in pairs(item.tiers) do table.insert(keys, k) end
+	table.sort(keys, function(a, b)
+		if a == "public" then return b ~= "public" end
+		if b == "public" then return false end
+		if a == "vip" then return b ~= "vip" end
+		if b == "vip" then return false end
+		return a < b
+	end)
+	return keys
+end
+
+local function resolveTier(item)
+	for _, key in ipairs({ runtimeTier or "", config.perGameTier[item.id] or "", config.preferredTier, item.defaultTier or "", "public" }) do
+		if item.tiers[key] then return key end
+	end
+	return tierKeys(item)[1]
+end
+
+local function tierLabel(item, key)
+	return item.tiers[key].label or (key == "vip" and "VIP" or key == "public" and "Public" or key)
+end
+
+local selectedTier = currentEntry and resolveTier(currentEntry)
+local activeWindow
+
+local function queueLoader()
+	local queue = (type(queue_on_teleport) == "function" and queue_on_teleport)
+		or (type(queueonteleport) == "function" and queueonteleport)
+	return type(queue) == "function" and pcall(queue, string.format("loadstring(game:HttpGet(%q))()", loaderUrl))
+end
+
+local function loadGame(id, tierKey)
+	local item = id ~= nil and byId[id] or currentEntry
+	if not item or item ~= currentEntry then
+		notify(HUB_NAME, "Join a supported game before launching.", 4)
+		return false
+	end
+	if env.__RedroseHubLoaderRunning then
+		notify(HUB_NAME, "A script is already loading.", 3)
+		return false
+	end
+
+	local key = tierKey or selectedTier or resolveTier(item)
+	if not item.tiers[key] then
+		notify(HUB_NAME, "Selected tier is unavailable.", 3)
+		return false
+	end
+
+	env.__RedroseHubLoaderRunning = true
+	local ok, err = pcall(function()
+		config.perGameTier[item.id] = key
+		selectedTier = key
+		saveConfig()
+
+		if activeWindow and activeWindow.Destroy then
+			pcall(function() activeWindow:Destroy() end)
+			activeWindow = nil
+		end
+
+		local title = item.name .. (#tierKeys(item) > 1 and (" (" .. tierLabel(item, key) .. ")") or "")
+		notify(HUB_NAME, "Loading " .. title .. "...", 3)
+
+		local url = PASTEBLOX_RAW .. item.tiers[key].slug
+		local fetchOk, source
+		for attempt = 1, 3 do
+			if attempt > 1 then
+				notify(HUB_NAME, string.format("Retrying (%d/2)...", attempt - 1), 2)
+				task.wait(1)
+			end
+			fetchOk, source = pcall(function() return game:HttpGet(url) end)
+			if fetchOk and type(source) == "string" and #source > 0 then break end
+		end
+		if not fetchOk or type(source) ~= "string" or #source == 0 then
+			error("Download failed: " .. tostring(source), 0)
+		end
+
+		local fn = loadstring(source)
+		if type(fn) ~= "function" then error("Compile failed", 0) end
+		fn()
+	end)
+	env.__RedroseHubLoaderRunning = nil
+
+	if not ok then
+		warn(string.format("[%s] %s", HUB_NAME, tostring(err)))
+		notify(HUB_NAME, "Launch failed - check F9.", 4)
+	end
+	return ok
+end
+
+local function openHub()
+	if activeWindow and activeWindow.Destroy then
+		pcall(function() activeWindow:Destroy() end)
+		activeWindow = nil
+	end
+
+	local Window = WindUI:CreateWindow({
+		Title = "RedroseHub",
+		Icon = "rose",
+		Author = "RedroseHub",
+		Folder = "RedroseHub",
+		Size = UDim2.fromOffset(620, 430),
+		Transparent = true,
+		Theme = "Dark",
+	})
+	activeWindow = Window
+
+	local HomeTab = Window:Tab({ Title = "Home", Icon = "home" })
+	local LibraryTab = Window:Tab({ Title = "Library", Icon = "layout-grid" })
+	local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
+
+	HomeTab:Section({ Title = "Current Session" })
+	if currentEntry then
+		HomeTab:Paragraph({
+			Title = currentEntry.name,
+			Desc = string.format("Status: %s | Source: %s", tostring(currentEntry.status), registrySource),
+		})
+		local keys = tierKeys(currentEntry)
+		if #keys > 1 then
+			local labels = {}
+			for _, k in ipairs(keys) do table.insert(labels, tierLabel(currentEntry, k)) end
+			HomeTab:Dropdown({
+				Title = "Select Tier",
+				Values = labels,
+				Value = tierLabel(currentEntry, selectedTier or keys[1]),
+				Callback = function(option)
+					for _, k in ipairs(keys) do
+						if tierLabel(currentEntry, k) == option then
+							selectedTier = k
+							break
+						end
+					end
+				end,
+			})
+		end
+		HomeTab:Button({
+			Title = "Launch Script",
+			Callback = function()
+				task.spawn(function() loadGame(currentEntry.id, selectedTier) end)
+			end,
+		})
+	else
+		HomeTab:Paragraph({
+			Title = "Unsupported Game",
+			Desc = string.format("GameId: %s | PlaceId: %s", tostring(gameId), tostring(placeId)),
+		})
+		HomeTab:Button({
+			Title = "Copy Game & Place IDs",
+			Callback = function()
+				if type(setclipboard) == "function" then
+					setclipboard(string.format("GameId: %s\nPlaceId: %s", tostring(gameId), tostring(placeId)))
+					notify(HUB_NAME, "IDs copied to clipboard.", 2.5)
+				end
+			end,
+		})
+	end
+
+	if registry.announcement ~= "" then
+		HomeTab:Paragraph({ Title = "Announcement", Desc = registry.announcement })
+	end
+
+	LibraryTab:Section({ Title = "Supported Games" })
+	local searchQuery = ""
+	local favoritesOnly = false
+	local gameButtons = {}
+
+	local function rebuildLibrary()
+		for _, btn in ipairs(gameButtons) do
+			pcall(function() btn:Destroy() end)
+		end
+		table.clear(gameButtons)
+
+		local list = {}
+		for _, item in ipairs(registry.games) do table.insert(list, item) end
+		table.sort(list, function(a, b)
+			local af, bf = config.favorites[a.id] == true, config.favorites[b.id] == true
+			if af ~= bf then return af end
+			return a.name:lower() < b.name:lower()
+		end)
+
+		for _, item in ipairs(list) do
+			local isFav = config.favorites[item.id] == true
+			local matchQuery = searchQuery == "" or item.name:lower():find(searchQuery:lower(), 1, true) ~= nil
+			if matchQuery and (not favoritesOnly or isFav) then
+				local isCurrent = currentEntry and item.id == currentEntry.id
+				local label = string.format("%s%s [%s]", isFav and "★ " or "", item.name, isCurrent and "Launch" or "Join")
+				local b = LibraryTab:Button({
+					Title = label,
+					Desc = string.format("Status: %s | PlaceId: %s", tostring(item.status), tostring(item.places and item.places[1] or "N/A")),
+					Callback = function()
+						if isCurrent then
+							task.spawn(function() loadGame(item.id, selectedTier) end)
+							return
+						end
+						local dest = item.places and item.places[1]
+						if not dest or not localPlayer then
+							notify(HUB_NAME, "Teleport unavailable.", 3)
+							return
+						end
+						queueLoader()
+						notify(HUB_NAME, "Joining " .. item.name .. "...", 3)
+						pcall(function() TeleportService:Teleport(dest, localPlayer) end)
+					end,
+				})
+				table.insert(gameButtons, b)
+			end
+		end
+	end
+
+	LibraryTab:Input({
+		Title = "Search Games",
+		Placeholder = "Type game name...",
+		Callback = function(text)
+			searchQuery = text or ""
+			rebuildLibrary()
+		end,
+	})
+
+	LibraryTab:Toggle({
+		Title = "Favorites Only",
+		Value = favoritesOnly,
+		Callback = function(v)
+			favoritesOnly = v
+			rebuildLibrary()
+		end,
+	})
+
+	rebuildLibrary()
+
+	SettingsTab:Section({ Title = "Loader Preferences" })
+	SettingsTab:Toggle({
+		Title = "Auto-load on Supported Game",
+		Value = config.autoLoad,
+		Callback = function(v)
+			config.autoLoad = v
+			saveConfig()
+		end,
+	})
+
+	SettingsTab:Dropdown({
+		Title = "Preferred Tier",
+		Values = { "public", "vip" },
+		Value = config.preferredTier,
+		Callback = function(v)
+			if validTier(v) then
+				config.preferredTier = v
+				selectedTier = currentEntry and resolveTier(currentEntry)
+				saveConfig()
+			end
+		end,
+	})
+
+	SettingsTab:Button({
+		Title = "Sync Registry",
+		Callback = function()
+			if not registryUrl then
+				notify(HUB_NAME, "No registry URL set.", 3)
+				return
+			end
+			local url = registryUrl
+			if url:sub(1, #PASTEBLOX_RAW) == PASTEBLOX_RAW and not url:find("?", 1, true) then
+				url ..= "?t=" .. tostring(os.time())
+			end
+			local ok, res = fetchRegistry(url)
+			if ok then
+				registry = res
+				registrySource = "Live"
+				indexRegistry()
+				rebuildLibrary()
+				notify(HUB_NAME, "Registry synced.", 3)
+			else
+				notify(HUB_NAME, "Sync failed.", 3)
+			end
+		end,
+	})
+end
+
+env.RedroseHubLoader = {
+	version = LOADER_VERSION,
+	openHub = openHub,
+	loadGame = loadGame,
+	getGames = function()
+		return HttpService:JSONDecode(HttpService:JSONEncode(registry.games))
+	end,
+}
+
+local savedTier = currentEntry and config.perGameTier[currentEntry.id]
+local needsTierChoice = currentEntry and #tierKeys(currentEntry) > 1
+	and not runtimeTier and not currentEntry.tiers[savedTier or ""]
+
+if openOnStart == true or not config.autoLoad or not currentEntry or needsTierChoice then
+	openHub()
+else
+	loadGame()
+end
