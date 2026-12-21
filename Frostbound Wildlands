@@ -1,4 +1,4 @@
--- RedroseHUB | Frostbound (Rayfield UI - Cleaned & Smart Auto-Fire)
+-- RedroseHUB | Frostbound (Rayfield UI - ScreenGui FOV Fix for Delta)
 -- Attribution: RedroseHUB / RedroseGG (real identity kept private)
 
 local Players = game:GetService("Players")
@@ -67,6 +67,8 @@ local State = {
 
 	-- Combat / Aim
 	FovRadius = 140,
+	FovOffsetX = 0,
+	FovOffsetY = 0,
 	ShowFov = true,
 	SilentAim = false,
 	SilentPart = "Vital", -- Head | Body | Vital
@@ -106,22 +108,49 @@ local RarityColor = {
 	Mythic = Color3.fromRGB(255, 80, 120),
 }
 
--- Static FOV Circle
-local FovCircle = nil
-if Drawing then
-	FovCircle = Drawing.new("Circle")
-	FovCircle.Thickness = 1.6
-	FovCircle.NumSides = 64
-	FovCircle.Filled = false
-	FovCircle.Color = Color3.fromRGB(140, 220, 255)
-	FovCircle.Transparency = 0.85
-	FovCircle.Visible = false
+-- ScreenGui FOV Circle (Accurate on Android / Delta)
+local FovGui, FovFrame, FovStroke
+do
+	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+	local old = playerGui:FindFirstChild("RedroseFovGui")
+	if old then old:Destroy() end
+
+	FovGui = Instance.new("ScreenGui")
+	FovGui.Name = "RedroseFovGui"
+	FovGui.ResetOnSpawn = false
+	FovGui.IgnoreGuiInset = true
+	FovGui.DisplayOrder = 50
+	FovGui.Parent = playerGui
+
+	FovFrame = Instance.new("Frame")
+	FovFrame.Name = "Circle"
+	FovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+	FovFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+	FovFrame.Size = UDim2.fromOffset(State.FovRadius * 2, State.FovRadius * 2)
+	FovFrame.BackgroundTransparency = 1
+	FovFrame.Visible = false
+	FovFrame.Parent = FovGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = FovFrame
+
+	FovStroke = Instance.new("UIStroke")
+	FovStroke.Thickness = 1.6
+	FovStroke.Color = Color3.fromRGB(140, 220, 255)
+	FovStroke.Transparency = 0.15
+	FovStroke.Parent = FovFrame
 end
 
-local function getCenterScreen()
+local function getFovScreenData()
 	Camera = workspace.CurrentCamera
-	if not Camera then return Vector2.new(0, 0) end
-	return Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+	if FovFrame and FovFrame.Visible and FovFrame.AbsoluteSize.X > 0 then
+		local size = FovFrame.AbsoluteSize
+		local center = FovFrame.AbsolutePosition + (size * 0.5)
+		return center, size.X * 0.5
+	end
+	local vp = Camera and Camera.ViewportSize or Vector2.new(0, 0)
+	return Vector2.new(vp.X * 0.5 + State.FovOffsetX, vp.Y * 0.5 + State.FovOffsetY), State.FovRadius
 end
 
 -- Animal & Target Helpers
@@ -232,9 +261,9 @@ local function findBestAnimalInFov(partMode)
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not Camera or not hrp then return nil, nil end
 
-	local center = getCenterScreen()
+	local center, fovRadius = getFovScreenData()
 	local maxRange = State.RespectMaxRange and getEquippedMaxRange() or math.huge
-	local bestModel, bestPos, bestDist = nil, nil, State.FovRadius
+	local bestModel, bestPos, bestDist = nil, nil, fovRadius
 
 	for _, model in ipairs(iterAnimals()) do
 		local meta = getAnimalMeta(model)
@@ -412,6 +441,20 @@ TabCombat:CreateSlider({
 	CurrentValue = State.FovRadius,
 	Callback = function(v) State.FovRadius = v end
 })
+TabCombat:CreateSlider({
+	Name = "FOV Offset X",
+	Range = { -120, 120 },
+	Increment = 2,
+	CurrentValue = State.FovOffsetX,
+	Callback = function(v) State.FovOffsetX = v end
+})
+TabCombat:CreateSlider({
+	Name = "FOV Offset Y",
+	Range = { -120, 120 },
+	Increment = 2,
+	CurrentValue = State.FovOffsetY,
+	Callback = function(v) State.FovOffsetY = v end
+})
 TabCombat:CreateToggle({
 	Name = "Respect Weapon MaxRange",
 	CurrentValue = State.RespectMaxRange,
@@ -583,7 +626,7 @@ TabPerf:CreateToggle({
 TabPerf:CreateSection("Notices (EN / ID)")
 TabPerf:CreateParagraph({
 	Title = "Usage Notice",
-	Content = "EN: Fire rate & damage are server-authoritative; Auto-Fire syncs to weapon cooldown.\nID: Pakai Vital/Head + Sync Weapon Cooldown agar tembakan tidak ter-drop server."
+	Content = "EN: FOV uses ScreenGui + IgnoreGuiInset for Delta accuracy.\nID: Pakai FOV Offset X/Y hanya jika layar HP punya offset khusus."
 })
 
 -- Inf Jump
@@ -626,11 +669,11 @@ end
 
 -- Render Loop (FOV + Aimbot)
 RunService.RenderStepped:Connect(function()
-	local center = getCenterScreen()
-	if FovCircle then
-		FovCircle.Position = center
-		FovCircle.Radius = State.FovRadius
-		FovCircle.Visible = State.ShowFov and (State.SilentAim or State.Aimbot or State.AutoFire)
+	if FovFrame then
+		local visible = State.ShowFov and (State.SilentAim or State.Aimbot or State.AutoFire)
+		FovFrame.Visible = visible
+		FovFrame.Size = UDim2.fromOffset(State.FovRadius * 2, State.FovRadius * 2)
+		FovFrame.Position = UDim2.new(0.5, State.FovOffsetX, 0.5, State.FovOffsetY)
 	end
 
 	if State.Aimbot then
