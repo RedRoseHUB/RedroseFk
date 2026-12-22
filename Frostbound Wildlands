@@ -1,4 +1,4 @@
--- RedroseHUB | Frostbound (Rayfield UI - ScreenGui FOV Fix for Delta)
+-- RedroseHUB | Frostbound (Rayfield UI - ScreenGui FOV & AutoShot, No Silent Aim)
 -- Attribution: RedroseHUB / RedroseGG (real identity kept private)
 
 local Players = game:GetService("Players")
@@ -70,16 +70,12 @@ local State = {
 	FovOffsetX = 0,
 	FovOffsetY = 0,
 	ShowFov = true,
-	SilentAim = false,
-	SilentPart = "Vital", -- Head | Body | Vital
 	Aimbot = false,
 	AimbotSmooth = 0.25,
 	AimbotPart = "Vital", -- Head | Body | Vital
 	RespectMaxRange = true,
-	AutoFire = false,
-	AutoFirePart = "Vital", -- Head | Body | Vital
-	AutoFireInterval = 1.5, -- seconds (0.25 - 5.0)
-	SyncWeaponCooldown = true,
+	AutoShot = false,
+	AutoShotPart = "Vital", -- Head | Body | Vital
 	RequireEquippedTool = true,
 
 	-- Movement
@@ -240,19 +236,17 @@ local function getEquippedMaxRange()
 	return (cfg and cfg.MaxRange) or 900
 end
 
-local function getEffectiveAutoFireInterval()
-	if State.SyncWeaponCooldown then
-		local cfg = getEquippedWeaponConfig()
-		if cfg then
-			if typeof(cfg.FireInterval) == "number" and cfg.FireInterval > 0 then
-				return math.max(0.25, cfg.FireInterval)
-			end
-			if typeof(cfg.FireRatePerMinute) == "number" and cfg.FireRatePerMinute > 0 then
-				return math.max(0.25, 60 / cfg.FireRatePerMinute)
-			end
+local function getWeaponCooldown()
+	local cfg = getEquippedWeaponConfig()
+	if cfg then
+		if typeof(cfg.FireInterval) == "number" and cfg.FireInterval > 0 then
+			return math.max(0.35, cfg.FireInterval)
+		end
+		if typeof(cfg.FireRatePerMinute) == "number" and cfg.FireRatePerMinute > 0 then
+			return math.max(0.35, 60 / cfg.FireRatePerMinute)
 		end
 	end
-	return math.max(0.25, State.AutoFireInterval)
+	return 1.25
 end
 
 local function findBestAnimalInFov(partMode)
@@ -404,23 +398,6 @@ local function updateEsp()
 	end
 end
 
--- Silent Aim Hook
-if hookmetamethod and RequestFireWeapon then
-	local oldNamecall
-	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-		local method = getnamecallmethod()
-		if State.SilentAim and self == RequestFireWeapon and (method == "FireServer" or method == "fireServer") then
-			local _, targetPos = findBestAnimalInFov(State.SilentPart)
-			if targetPos then
-				local args = { ... }
-				args[1] = targetPos
-				return oldNamecall(self, unpack(args))
-			end
-		end
-		return oldNamecall(self, ...)
-	end)
-end
-
 -- Tabs
 local TabCombat = Window:CreateTab("Combat", "crosshair")
 local TabEsp = Window:CreateTab("ESP", "eye")
@@ -462,18 +439,6 @@ TabCombat:CreateToggle({
 })
 
 TabCombat:CreateToggle({
-	Name = "Silent Aim",
-	CurrentValue = State.SilentAim,
-	Callback = function(v) State.SilentAim = v end
-})
-TabCombat:CreateDropdown({
-	Name = "Silent Aim Target",
-	Options = { "Vital", "Head", "Body" },
-	CurrentOption = { State.SilentPart },
-	Callback = function(opt) State.SilentPart = opt[1] or "Vital" end
-})
-
-TabCombat:CreateToggle({
 	Name = "Aimbot Lock",
 	CurrentValue = State.Aimbot,
 	Callback = function(v) State.Aimbot = v end
@@ -492,29 +457,17 @@ TabCombat:CreateSlider({
 	Callback = function(v) State.AimbotSmooth = v / 100 end
 })
 
-TabCombat:CreateSection("Smart Auto-Fire")
+TabCombat:CreateSection("AutoShot (HitAura FOV)")
 TabCombat:CreateToggle({
-	Name = "Auto-Fire (FOV Target)",
-	CurrentValue = State.AutoFire,
-	Callback = function(v) State.AutoFire = v end
+	Name = "AutoShot (FOV Target)",
+	CurrentValue = State.AutoShot,
+	Callback = function(v) State.AutoShot = v end
 })
 TabCombat:CreateDropdown({
-	Name = "Auto-Fire Target",
+	Name = "AutoShot Target",
 	Options = { "Vital", "Head", "Body" },
-	CurrentOption = { State.AutoFirePart },
-	Callback = function(opt) State.AutoFirePart = opt[1] or "Vital" end
-})
-TabCombat:CreateToggle({
-	Name = "Sync Weapon Cooldown",
-	CurrentValue = State.SyncWeaponCooldown,
-	Callback = function(v) State.SyncWeaponCooldown = v end
-})
-TabCombat:CreateSlider({
-	Name = "Manual Cooldown (s)",
-	Range = { 0.25, 5 },
-	Increment = 0.25,
-	CurrentValue = State.AutoFireInterval,
-	Callback = function(v) State.AutoFireInterval = v end
+	CurrentOption = { State.AutoShotPart },
+	Callback = function(opt) State.AutoShotPart = opt[1] or "Vital" end
 })
 TabCombat:CreateToggle({
 	Name = "Require Equipped Tool",
@@ -626,7 +579,7 @@ TabPerf:CreateToggle({
 TabPerf:CreateSection("Notices (EN / ID)")
 TabPerf:CreateParagraph({
 	Title = "Usage Notice",
-	Content = "EN: FOV uses ScreenGui + IgnoreGuiInset for Delta accuracy.\nID: Pakai FOV Offset X/Y hanya jika layar HP punya offset khusus."
+	Content = "EN: AutoShot targets animals inside FOV using weapon cooldown.\nID: Silent Aim dihapus; AutoShot sudah cukup untuk target FOV."
 })
 
 -- Inf Jump
@@ -670,7 +623,7 @@ end
 -- Render Loop (FOV + Aimbot)
 RunService.RenderStepped:Connect(function()
 	if FovFrame then
-		local visible = State.ShowFov and (State.SilentAim or State.Aimbot or State.AutoFire)
+		local visible = State.ShowFov and (State.Aimbot or State.AutoShot)
 		FovFrame.Visible = visible
 		FovFrame.Size = UDim2.fromOffset(State.FovRadius * 2, State.FovRadius * 2)
 		FovFrame.Position = UDim2.new(0.5, State.FovOffsetX, 0.5, State.FovOffsetY)
@@ -685,30 +638,30 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
--- Smart Auto-Fire Loop
-local fireAccum = 0
-RunService.Heartbeat:Connect(function(dt)
-	if not State.AutoFire or not RequestFireWeapon then
-		fireAccum = 0
-		return
-	end
-	if State.RequireEquippedTool and not getEquippedWeaponConfig() then
-		return
-	end
+-- AutoShot Loop (Cooldown-Synced, Anti-Spam)
+local lastShotTime = 0
+local lastShotModel = nil
+RunService.Heartbeat:Connect(function()
+	if not State.AutoShot or not RequestFireWeapon then return end
+	if State.RequireEquippedTool and not getEquippedWeaponConfig() then return end
 
-	local interval = getEffectiveAutoFireInterval()
-	fireAccum += dt
-	if fireAccum >= interval then
-		fireAccum = 0
-		local _, pos = findBestAnimalInFov(State.AutoFirePart)
-		if pos then
-			local ok = pcall(function()
-				RequestFireWeapon:FireServer(pos)
-			end)
-			if ok then
-				State.SentCount += 1
-				DiagLabel:Set(string.format("Shot Diag: Sent %d | Resolved %d", State.SentCount, State.ResolvedCount))
-			end
+	local now = os.clock()
+	local cooldown = getWeaponCooldown()
+	if (now - lastShotTime) < cooldown then return end
+
+	local model, pos = findBestAnimalInFov(State.AutoShotPart)
+	if model and pos then
+		if model == lastShotModel and (now - lastShotTime) < (cooldown * 0.95) then
+			return
+		end
+		local ok = pcall(function()
+			RequestFireWeapon:FireServer(pos)
+		end)
+		if ok then
+			lastShotTime = now
+			lastShotModel = model
+			State.SentCount += 1
+			DiagLabel:Set(string.format("Shot Diag: Sent %d | Resolved %d", State.SentCount, State.ResolvedCount))
 		end
 	end
 end)
