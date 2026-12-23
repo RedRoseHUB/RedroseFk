@@ -40,19 +40,111 @@ local RequestSkillRelease = Remotes and Remotes:FindFirstChild("RequestSkillRele
 local MerchantRemotes = Remotes and Remotes:FindFirstChild("Merchant")
 local SellAllFishRemote = MerchantRemotes and MerchantRemotes:FindFirstChild("SellAllFish")
 
+local EQUIPMENT_SKILLS = {
+	["Alter Saber"] = { "MorganSlash1", "MorganSlash2", "MorganSlash3", "Thousand Stab", "Overhead Smash", "Excalibur", "Morgan Waltz" },
+	["Atomic"] = { "AtomicSlash1", "AtomicSlash2", "AtomicSlash3", "AtomicSlash4", "Shadow Slash", "Shadow Barrage", "I am Atomic" },
+	["Bomb Devil"] = { "BombPunch1", "BombPunch2", "BombPunch3", "BombPunch4", "Pin Pull", "Cannonball", "Detonation", "Missile Lock", "Grand Finale", "BombBarrage" },
+	["Compass"] = { "CompassPunch1", "CompassPunch2", "CompassPunch3", "Compass Combo", "Compass Needle" },
+	["Control Devil"] = { "MakimaPunch1", "MakimaPunch2", "MakimaPunch3", "MakimaPunch4", "Subjugation Chains", "Authority Burst", "Divine Punishment", "Absolute Dominion" },
+	["Cursed Energy"] = { "CursedPunch1", "CursedPunch2", "CursedPunch3", "Black Flash", "Cursed Slam" },
+	["Deep Sea Visitor"] = { "DeepSeaVisitorSlash1", "DeepSeaVisitorSlash2", "DeepSeaVisitorSlash3", "DeepSeaVisitorSlash4", "Flash Freeze Trimming", "Avalanche", "Sharknami", "Endless Winter" },
+	["Demon Slayer"] = { "DemonSlash1", "DemonSlash2", "DemonSlash3", "DemonSlash4", "Demon Rupture", "Abyss Breaker", "Black Hurricane", "Demon Union", "Demon Slash Barrage" },
+	["Divine Reaper"] = { "ReaperSlash1", "ReaperSlash2", "ReaperSlash3", "ReaperSlash4", "Ki Sparking", "Divine Bomb", "Black Kamehameha", "Dimensional Slash" },
+	["Dragonslayer"] = { "DragonslayerSlash1", "DragonslayerSlash2", "DragonslayerSlash3", "DragonslayerSlash4", "Berserk", "Rage Forward", "Upper Dash" },
+	["Dull Blade"] = { "DullSlash1", "DullSlash2", "Fatal Pierce", "Blade Waltz" },
+	["Elucidator and Dark Repulser"] = { "KiritoSlash1", "KiritoSlash2", "Duality Dash", "Repulsion Glitch" },
+	["Elven Mage"] = { "FrierenSlash1", "FrierenSlash2", "FrierenSlash3", "Zoltraak Barrage", "Zoltraak", "Golem Meteor", "Black Hole", "Lightning Orb" },
+	["Eternal Verse"] = { "EternalVerseShot1", "EternalVerseShot2", "Everbloom Volley", "Starbloom Barrage", "Starlit Vow" },
+	["Fists"] = { "Punch1", "Punch2", "Punch3", "Knock Up", "Ultra Slam" },
+	["Flame Alchemist"] = { "MustangSnap", "Ignition", "Chain Combustion", "Flame Vortex" },
+	["Flame Fruit"] = { "AceAttack1", "AceAttack2", "AceAttack3", "Fire Meteor", "Fire Pistol", "Fire Star", "Fire Tornado" },
+	["Gilgamesh"] = { "GilgaSlash1", "GilgaSlash2", "Royal Arsenal", "Royal Barrage", "Gate of Babylon", "Enuma Elish" },
+	["Goddess of Death"] = { "NetherwingReaperSlash1", "NetherwingReaperSlash2", "NetherwingReaperSlash3", "NetherwingReaperSlash4", "Lost Netherland", "Wings Sweep the Ruins", "Doomshriek", "Netherwing", "Breath Scorches the Shadow" },
+	["Great Sage"] = { "SlimeSlash1", "SlimeSlash2", "SlimeSlash3", "SlimeSlash4", "Black Flame Slash", "Demon Lord's Haki", "Beelzebub", "Meggido" },
+	["Haki"] = { "HakiPunch1", "HakiPunch2", "HakiPunch3", "Armament Haki", "Conqueror's Haki", "Observation Haki" },
+	["Heroic Warrior"] = { "HeroicSlash1", "HeroicSlash2", "HeroicSlash3", "HeroicImpact", "HeroicResolve", "Axe Throw", "Cleaving Light", "Whirlwind", "Heroic Resolve" },
+	["Ice Fruit"] = { "IceFruitAttack1", "IceFruitAttack2", "Ice Age", "Ice Time", "Ice Blocks" },
+	["Katana"] = { "Dual Slash", "Blade Wave", "Blade Mastery" },
+	["King of Curses"] = { "SukunaSlash1", "SukunaSlash2", "SukunaSlash3", "Dismantle", "Fuga", "Malevolent Shrine" },
+	["Light Fruit"] = { "LightBeam", "Light Refraction", "Sacred Mirror", "Ultra Beam" },
+	["Lightning Fruit"] = { "LightningPunch1", "LightningPunch2", "Lightning Chain", "Eletric Pulse", "El Thor", "Raigoh" },
+	["Lightsaber"] = { "SaberSlash1", "SaberSlash2", "SaberSlash3", "SaberSlash4", "SaberSlash5", "Saber Deflect", "Saber Throw", "Eclipse Cleave", "Crimson Descent" },
+	["Magma Sword"] = { "MagmaSlash1", "MagmaSlash2", "MagmaSlash3", "Igneous Star", "Lava Fissure", "Vulcanic Stones" },
+	["Moon Fox"] = { "MoonFoxPunch1", "MoonFoxPunch2", "MoonFoxPunch3", "MoonFoxPunch4", "Spirit Fox", "Crimson Vortex", "Spirit Rush", "Forte Circuit", "Moonlit Liberation" },
+	["Moonlight Sword"] = { "MoonlightSlash1", "MoonlightSlash2", "MoonlightSlash3", "Moon Blessing", "Cold Judgment", "Carian Moon" },
+	["ODM Gear"] = { "ODMSlash1", "ODMSlash2", "ODMSlash3", "Grapple", "Scout Rush", "Thunder Spears" },
+	["Projection Sorcery"] = { "NaoyaPunch1", "NaoyaPunch2", "Frozen Frame", "Frame Skip", "Frame Rush" },
+	["Ragnir"] = { "RagnirSwing1", "RagnirSwing2", "RagnirSwing3", "RagnirSwing4", "Thunderfall", "Skybreaker", "Violet Rend", "Ragnarok", "Storm Arc" },
+	["Ruination"] = { "RuinationPunch1", "RuinationPunch2", "RuinationPunch3", "Atrophy", "Collapse", "Decadence" },
+	["Rukia"] = { "RukiaSlash1", "RukiaSlash2", "RukiaSlash3", "Tsugi no Mai", "San no Mai", "Hakka no Togame" },
+	["Rytha"] = { "RythaSwing1", "RythaSwing2", "RythaSwing3", "RythaSwing4", "Sunshine", "Sacred Treasure Release", "Charge and Fire", "The One" },
+	["Severed Fate"] = { "SeveredFateSlash1", "SeveredFateSlash2", "SeveredFateSlash3", "Crimson Unraveling", "Thread Rupture", "Scarlet Severance", "Curtain Call" },
+	["Shadow Daggers"] = { "DaggerSlash1", "DaggerSlash2", "DaggerSlash3", "Shadow Blink", "Shadow Dagger" },
+	["Shadow Monarch"] = { "MonarchSlash1", "MonarchSlash2", "MonarchSlash3", "DragonSlam1", "DragonSlam2", "DragonSlam3", "Arise", "The General", "Monarch's Domain", "Monarch's Roar", "DragonBreath" },
+	["Shadow Monarch Greatsword"] = { "GreatswordSlash1", "GreatswordSlash2", "GreatswordSlash3", "Static Ruin", "Thunder Blessing" },
+	["Soap Fruit"] = { "BubbleAttack", "Bubble Wave" },
+	["Soul Scythe"] = { "ScytheSlash1", "ScytheSlash2", "ScytheSlash3", "ScytheSlash4", "ScytheSlash5", "Soul Eater", "Soulfall", "Soul Cyclone" },
+	["Star Rage"] = { "StarSlash1", "StarSlash2", "StarSlash3", "StarSlash4", "Singularity Strike", "Gravity Spike", "Celestial Opera", "Crushing Point" },
+	["Starscourge Swords"] = { "StarSlayerAttack1", "StarSlayerAttack2", "StarSlayerAttack3", "Lion's Claw", "General's Rage", "Conqueror of Stars", "Starscourge" },
+	["Starsong Phantom"] = { "AemeathBaseSlash1", "AemeathBaseSlash2", "AemeathBaseSlash3", "AemeathBaseSlash4", "AemeathMechaSlash1", "AemeathMechaSlash2", "AemeathMechaSlash3", "AemeathMechaSlash4", "Starfall Iai", "Celestial Requiem", "Stellar Rendezvous", "Starsong Encore", "Stardust Waltz", "Nova Breach", "Sovereign Starfall", "Starlight Overdrive" },
+	["Steel Balls"] = { "SteelBallAttack1", "SteelBallAttack2", "The Spin", "Go! Go! Zeppeli!", "Golden Ratio" },
+	["Stellar Grace"] = { "StellarGraceAttack1", "StellarGraceAttack2", "Stellarealm", "End Loop", "Chaos Theory" },
+	["The Honored One"] = { "AttackGojo1", "AttackGojo2", "AttackGojo3", "AttackGojo4", "AttackGojo5", "Blue", "Red", "Purple", "Unlimited Void" },
+	["Thermal Fusion"] = { "ThermalPunch1", "ThermalPunch2", "Thermal Burst", "Frost Breaker", "Thermal Cataclysm" },
+	["Titan Fruit"] = { "TitanCombo1", "TitanCombo2", "TitanCombo3", "TitanCombo4", "TitanCombo5", "Shiganshina Boulder", "Steam Burst", "Titan Charge", "Titan Rage" },
+	["Tornado of Terror"] = { "TatsuPunch1", "TatsuPunch2", "TatsuPunch3", "TatsuPunch4", "Crushing Pull", "Terror Cyclone", "Cosmic Strike" },
+	["Void Hunter"] = { "VoidHunterSlash1", "VoidHunterSlash2", "VoidHunterSlash3", "VoidHunterSlash4", "Hoarfrost Rend", "Rime Tempest", "Stage Domination", "Judgment Cut" },
+	["Wooden Bow"] = { "Arrow", "Piercing Arrow", "Arrow Rain" },
+	["Za Warudo"] = { "DioPunch1", "DioPunch2", "Checkmate", "Muda Muda Muda", "Road Roller!", "ZA WARUDO!!!" },
+}
+
+local EQUIPMENT_LIST = {}
+for eqName in pairs(EQUIPMENT_SKILLS) do
+	table.insert(EQUIPMENT_LIST, eqName)
+end
+table.sort(EQUIPMENT_LIST, function(a, b)
+	return a:lower() < b:lower()
+end)
+
+local EquipmentCombos = {}
+for _, eqName in ipairs(EQUIPMENT_LIST) do
+	EquipmentCombos[eqName] = "Auto All"
+end
+
+local HOLD_SKILLS = {
+	["Blade Wave"] = true,
+	["Blade Mastery"] = true,
+	["Duality Dash"] = true,
+	["Repulsion Glitch"] = true,
+	["Muda Muda Muda"] = true,
+	["Road Roller!"] = true,
+	["ZA WARUDO!!!"] = true,
+	["Compass Combo"] = true,
+	["Shadow Blink"] = true,
+	["Shadow Dagger"] = true,
+	["Fire Meteor"] = true,
+	["Fire Pistol"] = true,
+	["Fire Star"] = true,
+	["Fire Tornado"] = true,
+	["Excalibur"] = true,
+	["I am Atomic"] = true,
+	["Grand Finale"] = true,
+	["Malevolent Shrine"] = true,
+	["Fuga"] = true,
+	["Judgment Cut"] = true,
+	["Enuma Elish"] = true,
+	["The One"] = true,
+	["Unlimited Void"] = true,
+	["Golden Ratio"] = true,
+	["Cosmic Strike"] = true,
+}
+
 local Config = {
 	-- Fast Attack
 	FastAttack = false,
 	StopAttackAnimations = false,
-	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger", "Flame Fruit"
-	CursedCombo = "Auto All",
-	KatanaCombo = "Auto All",
-	ElucidatorCombo = "Auto All",
-	MagmaCombo = "Auto All",
-	ZaWarudoCombo = "Auto All",
-	CompassCombo = "Auto All",
-	ShadowDaggerCombo = "Auto All",
-	FlameFruitCombo = "Auto All",
+	Category = "Cursed Energy",
+	SearchQuery = "",
 	AutoRelease = true,
 	ReleaseDelay = 0.08,
 	ComboInterval = 0.0,
@@ -93,65 +185,6 @@ local Config = {
 	AntiLag = false,
 	FPSBoost = false,
 	InstantProximityPrompt = false,
-}
-
-local CURSED_SKILLS = {
-	"CursedPunch1",
-	"CursedPunch2",
-	"CursedPunch3",
-	"Black Flash",
-	"Cursed Slam",
-}
-local KATANA_SKILLS = { "Dual Slash", "Blade Wave", "Blade Mastery" }
-local ELUCIDATOR_SKILLS = { "KiritoSlash1", "KiritoSlash2", "Duality Dash", "Repulsion Glitch" }
-local MAGMA_SKILLS = { "MagmaSlash1", "MagmaSlash2", "MagmaSlash3", "Igneous Star", "Lava Fissure", "Vulcanic Stones" }
-local ZAWARUDO_SKILLS = {
-	"Checkmate",
-	"DioPunch1",
-	"DioPunch2",
-	"Muda Muda Muda",
-	"Road Roller!",
-	"ZA WARUDO!!!",
-}
-local COMPASS_SKILLS = {
-	"CompassPunch1",
-	"CompassPunch2",
-	"CompassPunch3",
-	"Compass Combo",
-	"Compass Needle",
-}
-local SHADOW_DAGGER_SKILLS = {
-	"DaggerSlash1",
-	"DaggerSlash2",
-	"DaggerSlash3",
-	"Shadow Blink",
-	"Shadow Dagger",
-}
-local FLAME_FRUIT_SKILLS = {
-	"AceAttack1",
-	"AceAttack2",
-	"AceAttack3",
-	"Fire Meteor",
-	"Fire Pistol",
-	"Fire Star",
-	"Fire Tornado",
-}
-
-local HOLD_SKILLS = {
-	["Blade Wave"] = true,
-	["Blade Mastery"] = true,
-	["Duality Dash"] = true,
-	["Repulsion Glitch"] = true,
-	["Muda Muda Muda"] = true,
-	["Road Roller!"] = true,
-	["ZA WARUDO!!!"] = true,
-	["Compass Combo"] = true,
-	["Shadow Blink"] = true,
-	["Shadow Dagger"] = true,
-	["Fire Meteor"] = true,
-	["Fire Pistol"] = true,
-	["Fire Star"] = true,
-	["Fire Tornado"] = true,
 }
 
 local MOB_OPTIONS = {
@@ -295,55 +328,24 @@ local function isSkillUnlocked(name)
 end
 
 local function getActiveSkillPool()
-	if Config.Category == "Katana" then
-		if Config.KatanaCombo ~= "Auto All" then
-			return { Config.KatanaCombo }
-		end
-		return KATANA_SKILLS
-	elseif Config.Category == "Elucidator" then
-		if Config.ElucidatorCombo ~= "Auto All" then
-			return { Config.ElucidatorCombo }
-		end
-		return ELUCIDATOR_SKILLS
-	elseif Config.Category == "Magma Sword" then
-		if Config.MagmaCombo ~= "Auto All" then
-			return { Config.MagmaCombo }
-		end
-		return MAGMA_SKILLS
-	elseif Config.Category == "Za Warudo" then
-		if Config.ZaWarudoCombo ~= "Auto All" then
-			return { Config.ZaWarudoCombo }
-		end
-		return ZAWARUDO_SKILLS
-	elseif Config.Category == "Compass" then
-		if Config.CompassCombo ~= "Auto All" then
-			return { Config.CompassCombo }
-		end
-		return COMPASS_SKILLS
-	elseif Config.Category == "Shadow Dagger" then
-		if Config.ShadowDaggerCombo ~= "Auto All" then
-			return { Config.ShadowDaggerCombo }
-		end
-		return SHADOW_DAGGER_SKILLS
-	elseif Config.Category == "Flame Fruit" then
-		if Config.FlameFruitCombo ~= "Auto All" then
-			return { Config.FlameFruitCombo }
-		end
-		return FLAME_FRUIT_SKILLS
+	local eq = Config.Category
+	local skills = EQUIPMENT_SKILLS[eq]
+	if not skills then
+		return { "CursedPunch1", "CursedPunch2", "CursedPunch3" }
 	end
 
-	-- Cursed
-	if Config.CursedCombo ~= "Auto All" then
-		return { Config.CursedCombo }
+	local selectedCombo = EquipmentCombos[eq] or "Auto All"
+	if selectedCombo ~= "Auto All" then
+		return { selectedCombo }
 	end
 
 	local pool = {}
-	for _, name in ipairs(CURSED_SKILLS) do
+	for _, name in ipairs(skills) do
 		if isSkillUnlocked(name) then
 			table.insert(pool, name)
 		end
 	end
-	return #pool > 0 and pool or CURSED_SKILLS
+	return #pool > 0 and pool or skills
 end
 
 local function fireSkill(skillName)
@@ -988,223 +990,135 @@ CombatTab:CreateToggle({
 	end,
 })
 
-local groups = {
-	Cursed = {},
-	Katana = {},
-	Elucidator = {},
-	["Magma Sword"] = {},
-	["Za Warudo"] = {},
-	Compass = {},
-	["Shadow Dagger"] = {},
-	["Flame Fruit"] = {},
-}
+CombatTab:CreateSection("Equipment Search (A-Z)")
 
-local function findElementGui(element)
-	if typeof(element) == "Instance" then
-		return element
+local SearchResultParagraph = CombatTab:CreateParagraph({
+	Title = "Search Matches",
+	Content = "Type to filter " .. tostring(#EQUIPMENT_LIST) .. " equipments (A-Z).",
+})
+
+local ComboDropdown
+local EquipmentDropdown
+
+local function getComboOptions(eqName)
+	local opts = { "Auto All" }
+	for _, sk in ipairs(EQUIPMENT_SKILLS[eqName] or {}) do
+		table.insert(opts, sk)
 	end
-	if type(element) == "table" then
-		for _, key in ipairs({ "Frame", "Holder", "Instance", "Object", "Root", "Button" }) do
-			local v = element[key]
-			if typeof(v) == "Instance" then
-				return v
-			end
-		end
-	end
-	return nil
+	return opts
 end
 
-local function setGroupVisible(name, visible)
-	local list = groups[name]
-	if not list then return end
-	for _, el in ipairs(list) do
-		local gui = findElementGui(el)
-		if gui and gui:IsA("GuiObject") then
-			gui.Visible = visible
-		end
-	end
-end
-
-local function fallbackHideTitle(titleText, visible)
-	local roots = { CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui") }
-	for _, root in ipairs(roots) do
-		if root then
-			for _, desc in ipairs(root:GetDescendants()) do
-				if desc:IsA("TextLabel") and desc.Text == titleText then
-					local row = desc:FindFirstAncestorOfClass("Frame")
-					if row and row.Parent and row.Parent:IsA("ScrollingFrame") then
-						row.Visible = visible
-					elseif row and row.Parent and row.Parent.Name:lower():find("section") then
-						row.Parent.Visible = visible
-					end
-				end
-			end
-		end
-	end
-end
-
-local function applyCategoryVisibility(category)
-	for name in pairs(groups) do
-		setGroupVisible(name, name == category)
-	end
-
-	fallbackHideTitle("Cursed Combo", category == "Cursed")
-	fallbackHideTitle("Cursed Mode", category == "Cursed")
-
-	fallbackHideTitle("Katana Combo", category == "Katana")
-	fallbackHideTitle("Katana Mode", category == "Katana")
-
-	fallbackHideTitle("Elucidator Combo", category == "Elucidator")
-	fallbackHideTitle("Elucidator Mode", category == "Elucidator")
-
-	fallbackHideTitle("Magma Sword Combo", category == "Magma Sword")
-	fallbackHideTitle("Magma Sword Mode", category == "Magma Sword")
-
-	fallbackHideTitle("Za Warudo Combo", category == "Za Warudo")
-	fallbackHideTitle("Za Warudo Mode", category == "Za Warudo")
-
-	fallbackHideTitle("Compass Combo", category == "Compass")
-	fallbackHideTitle("Compass Mode", category == "Compass")
-
-	fallbackHideTitle("Shadow Dagger Combo", category == "Shadow Dagger")
-	fallbackHideTitle("Shadow Dagger Mode", category == "Shadow Dagger")
-
-	fallbackHideTitle("Flame Fruit Combo", category == "Flame Fruit")
-	fallbackHideTitle("Flame Fruit Mode", category == "Flame Fruit")
-
-	local showHold = (
-		category == "Katana"
-		or category == "Elucidator"
-		or category == "Za Warudo"
-		or category == "Compass"
-		or category == "Shadow Dagger"
-		or category == "Flame Fruit"
-	)
-	fallbackHideTitle("Auto Release (Hold Skills)", showHold)
-	fallbackHideTitle("Release Delay", showHold)
-
+local function selectEquipment(eqName)
+	if not EQUIPMENT_SKILLS[eqName] then return end
+	Config.Category = eqName
 	skillIndex = 1
+
+	if EquipmentDropdown and EquipmentDropdown.Set then
+		pcall(function() EquipmentDropdown:Set({ eqName }) end)
+	end
+	if ComboDropdown and ComboDropdown.Refresh then
+		local opts = getComboOptions(eqName)
+		local current = EquipmentCombos[eqName] or "Auto All"
+		pcall(function() ComboDropdown:Refresh(opts, true) end)
+		if ComboDropdown.Set then
+			pcall(function() ComboDropdown:Set({ current }) end)
+		end
+	end
 end
 
-CombatTab:CreateDropdown({
-	Name = "Equipment Category",
-	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger", "Flame Fruit" },
-	CurrentOption = { Config.Category },
-	Flag = "EquipmentCategoryDropdown",
-	Callback = function(opt)
-		local chosen = type(opt) == "table" and opt[1] or opt
-		if groups[chosen] then
-			Config.Category = chosen
-			task.defer(function()
-				applyCategoryVisibility(chosen)
-			end)
+CombatTab:CreateInput({
+	Name = "Search Equipment",
+	CurrentValue = "",
+	PlaceholderText = "e.g. Shadow, Flame, Za Warudo, Void...",
+	RemoveTextAfterFocusLost = false,
+	Flag = "SearchEquipmentInput",
+	Callback = function(text)
+		local q = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+		Config.SearchQuery = q
+
+		if q == "" then
+			SearchResultParagraph:Set({
+				Title = "Search Matches",
+				Content = "Showing all " .. tostring(#EQUIPMENT_LIST) .. " equipments (A-Z). Active: " .. Config.Category,
+			})
+			return
+		end
+
+		local matches = {}
+		for _, eqName in ipairs(EQUIPMENT_LIST) do
+			if eqName:lower():find(q, 1, true) then
+				table.insert(matches, eqName)
+			end
+		end
+
+		if #matches == 0 then
+			SearchResultParagraph:Set({
+				Title = "Search Matches (0)",
+				Content = "No equipment matched '" .. text .. "'.",
+			})
+			return
+		end
+
+		local preview = table.concat(matches, ", ", 1, math.min(#matches, 8))
+		if #matches > 8 then
+			preview = preview .. " (+" .. tostring(#matches - 8) .. " more)"
+		end
+
+		SearchResultParagraph:Set({
+			Title = "Search Matches (" .. tostring(#matches) .. ") -> " .. matches[1],
+			Content = preview,
+		})
+
+		if #matches == 1 then
+			selectEquipment(matches[1])
 		end
 	end,
 })
 
--- Cursed Group
-table.insert(groups.Cursed, CombatTab:CreateSection("Cursed Combo"))
-table.insert(groups.Cursed, CombatTab:CreateDropdown({
-	Name = "Cursed Mode",
-	Options = { "Auto All", "CursedPunch1", "CursedPunch2", "CursedPunch3", "Black Flash", "Cursed Slam" },
-	CurrentOption = { Config.CursedCombo },
-	Flag = "CursedModeDropdown",
-	Callback = function(opt)
-		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.CursedCombo = chosen; skillIndex = 1 end
+CombatTab:CreateButton({
+	Name = "Apply First Search Match",
+	Callback = function()
+		local q = Config.SearchQuery
+		if q == "" then
+			Rayfield:Notify({ Title = "RedroseHub", Content = "Type a keyword in Search Equipment first.", Duration = 2 })
+			return
+		end
+		for _, eqName in ipairs(EQUIPMENT_LIST) do
+			if eqName:lower():find(q, 1, true) then
+				selectEquipment(eqName)
+				Rayfield:Notify({ Title = "RedroseHub", Content = "Selected: " .. eqName, Duration = 2 })
+				return
+			end
+		end
 	end,
-}))
+})
 
--- Katana Group
-table.insert(groups.Katana, CombatTab:CreateSection("Katana Combo"))
-table.insert(groups.Katana, CombatTab:CreateDropdown({
-	Name = "Katana Mode",
-	Options = { "Auto All", "Dual Slash", "Blade Wave", "Blade Mastery" },
-	CurrentOption = { Config.KatanaCombo },
-	Flag = "KatanaModeDropdown",
+EquipmentDropdown = CombatTab:CreateDropdown({
+	Name = "Equipment Category (A-Z)",
+	Options = EQUIPMENT_LIST,
+	CurrentOption = { Config.Category },
+	Flag = "EquipmentCategoryDropdown",
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.KatanaCombo = chosen; skillIndex = 1 end
+		if EQUIPMENT_SKILLS[chosen] then
+			selectEquipment(chosen)
+		end
 	end,
-}))
+})
 
--- Elucidator Group
-table.insert(groups.Elucidator, CombatTab:CreateSection("Elucidator Combo"))
-table.insert(groups.Elucidator, CombatTab:CreateDropdown({
-	Name = "Elucidator Mode",
-	Options = { "Auto All", "KiritoSlash1", "KiritoSlash2", "Duality Dash", "Repulsion Glitch" },
-	CurrentOption = { Config.ElucidatorCombo },
-	Flag = "ElucidatorModeDropdown",
+ComboDropdown = CombatTab:CreateDropdown({
+	Name = "Skill / Combo Mode",
+	Options = getComboOptions(Config.Category),
+	CurrentOption = { EquipmentCombos[Config.Category] or "Auto All" },
+	Flag = "EquipmentComboDropdown",
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.ElucidatorCombo = chosen; skillIndex = 1 end
+		if chosen then
+			EquipmentCombos[Config.Category] = chosen
+			skillIndex = 1
+		end
 	end,
-}))
-
--- Magma Sword Group
-table.insert(groups["Magma Sword"], CombatTab:CreateSection("Magma Sword Combo"))
-table.insert(groups["Magma Sword"], CombatTab:CreateDropdown({
-	Name = "Magma Sword Mode",
-	Options = { "Auto All", "MagmaSlash1", "MagmaSlash2", "MagmaSlash3", "Igneous Star", "Lava Fissure", "Vulcanic Stones" },
-	CurrentOption = { Config.MagmaCombo },
-	Flag = "MagmaModeDropdown",
-	Callback = function(opt)
-		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.MagmaCombo = chosen; skillIndex = 1 end
-	end,
-}))
-
--- Za Warudo Group
-table.insert(groups["Za Warudo"], CombatTab:CreateSection("Za Warudo Combo"))
-table.insert(groups["Za Warudo"], CombatTab:CreateDropdown({
-	Name = "Za Warudo Mode",
-	Options = { "Auto All", "Checkmate", "DioPunch1", "DioPunch2", "Muda Muda Muda", "Road Roller!", "ZA WARUDO!!!" },
-	CurrentOption = { Config.ZaWarudoCombo },
-	Flag = "ZaWarudoModeDropdown",
-	Callback = function(opt)
-		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.ZaWarudoCombo = chosen; skillIndex = 1 end
-	end,
-}))
-
--- Compass Group
-table.insert(groups.Compass, CombatTab:CreateSection("Compass Combo"))
-table.insert(groups.Compass, CombatTab:CreateDropdown({
-	Name = "Compass Mode",
-	Options = { "Auto All", "CompassPunch1", "CompassPunch2", "CompassPunch3", "Compass Combo", "Compass Needle" },
-	CurrentOption = { Config.CompassCombo },
-	Flag = "CompassModeDropdown",
-	Callback = function(opt)
-		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.CompassCombo = chosen; skillIndex = 1 end
-	end,
-}))
-
--- Shadow Dagger Group
-table.insert(groups["Shadow Dagger"], CombatTab:CreateSection("Shadow Dagger Combo"))
-table.insert(groups["Shadow Dagger"], CombatTab:CreateDropdown({
-	Name = "Shadow Dagger Mode",
-	Options = { "Auto All", "DaggerSlash1", "DaggerSlash2", "DaggerSlash3", "Shadow Blink", "Shadow Dagger" },
-	CurrentOption = { Config.ShadowDaggerCombo },
-	Flag = "ShadowDaggerModeDropdown",
-	Callback = function(opt)
-		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.ShadowDaggerCombo = chosen; skillIndex = 1 end
-	end,
-}))
-
--- Flame Fruit Group
-table.insert(groups["Flame Fruit"], CombatTab:CreateSection("Flame Fruit Combo"))
-table.insert(groups["Flame Fruit"], CombatTab:CreateDropdown({
-	Name = "Flame Fruit Mode",
-	Options = { "Auto All", "AceAttack1", "AceAttack2", "AceAttack3", "Fire Meteor", "Fire Pistol", "Fire Star", "Fire Tornado" },
-	CurrentOption = { Config.FlameFruitCombo },
-	Flag = "FlameFruitModeDropdown",
-	Callback = function(opt)
-		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then Config.FlameFruitCombo = chosen; skillIndex = 1 end
-	end,
-}))
+})
 
 -- Shared Hold/Release & Timing
 CombatTab:CreateSection("Timing")
@@ -1241,10 +1155,6 @@ CombatTab:CreateSlider({
 	Flag = "BurstCountSlider",
 	Callback = function(v) Config.BurstCount = v end,
 })
-
-task.defer(function()
-	applyCategoryVisibility(Config.Category)
-end)
 
 -- Tab 2: AutoFarm
 local FarmTab = Window:CreateTab("AutoFarm", 4483362458)
