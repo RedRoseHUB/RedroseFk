@@ -1,4 +1,4 @@
--- RedroseHub | Combat + AutoFarm + Auto Fish + Teleport + Player (Rayfield UI)
+-- RedroseHub | Combat + AutoFarm + PullMobs + Auto Fish + Teleport + Player (Rayfield UI)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -159,6 +159,12 @@ local Config = {
 	FarmTweenSpeed = 90,
 	AutoEnableFastAttack = true,
 
+	-- Pull Mobs
+	PullMobs = false,
+	PullRadius = 120, -- 1..250 studs
+	PullDistance = 24, -- 5..40 studs in front of player (safe hit zone)
+	PullMode = "Tween", -- "Tween" or "Anchor"
+
 	AutoFish = false,
 	FishDelay = 0.25,
 	FishMoveToPond = false,
@@ -216,6 +222,7 @@ local origJumpPower = nil
 local origUseJumpPower = nil
 local farmAnchorPos = nil
 local noTargetNotified = false
+local mobTweens = {}
 
 local function connect(conn)
 	if conn then
@@ -308,7 +315,7 @@ local function fireSkill(skillName)
 end
 
 -- ======================================================================
--- Mob / Boss Helpers
+-- Mob / Boss Helpers + Pull Mobs
 -- ======================================================================
 local function getMobRoot(model)
 	if not model or not model.Parent then return nil end
@@ -371,6 +378,80 @@ local function findNearestMobInRadius()
 		end
 	end
 	return bestModel, bestRoot
+end
+
+local function clearMobTweens()
+	for root, tw in pairs(mobTweens) do
+		if tw then
+			pcall(function() tw:Cancel() end)
+		end
+		mobTweens[root] = nil
+	end
+end
+
+local function pullNearbyMobs()
+	local hrp = getHRP()
+	if not hrp then return end
+
+	local radius = math.clamp(Config.PullRadius, 1, 250)
+	local pullDist = math.clamp(Config.PullDistance, 5, 40)
+	local lookFlat = Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
+	if lookFlat.Magnitude < 0.01 then
+		lookFlat = Vector3.new(0, 0, -1)
+	else
+		lookFlat = lookFlat.Unit
+	end
+	local centerPos = hrp.Position + (lookFlat * pullDist)
+	local folderOrder = { "Mobs", "Bosses", "ClientMobs" }
+	local seen = {}
+	local slotIndex = 0
+
+	for _, name in ipairs(folderOrder) do
+		local folder = Workspace:FindFirstChild(name)
+		if folder then
+			for _, obj in ipairs(folder:GetChildren()) do
+				if obj:IsA("Model") and not seen[obj] and matchesFarmFilter(obj) and isMobAlive(obj) then
+					local root = getMobRoot(obj)
+					if root and root:IsA("BasePart") then
+						local dist = (root.Position - hrp.Position).Magnitude
+						if dist <= radius then
+							seen[obj] = true
+							slotIndex += 1
+
+							local angle = (slotIndex - 1) * 0.9
+							local spread = math.min(12, 2 + (slotIndex * 0.35))
+							local slotPos = centerPos + Vector3.new(math.cos(angle) * spread, 0, math.sin(angle) * spread)
+							local goalCF = CFrame.lookAt(slotPos, Vector3.new(hrp.Position.X, slotPos.Y, hrp.Position.Z))
+
+							pcall(function()
+								if root.Anchored then
+									root.Anchored = false
+								end
+								root.AssemblyLinearVelocity = Vector3.zero
+								root.AssemblyAngularVelocity = Vector3.zero
+							end)
+
+							if Config.PullMode == "Anchor" then
+								pcall(function()
+									root.CFrame = goalCF
+								end)
+							else
+								local tw = mobTweens[root]
+								if not tw or tw.PlaybackState ~= Enum.PlaybackState.Playing then
+									local d = (goalCF.Position - root.Position).Magnitude
+									if d > 1.2 then
+										local newTw = TweenService:Create(root, TweenInfo.new(math.clamp(d / 85, 0.05, 0.45), Enum.EasingStyle.Linear), { CFrame = goalCF })
+										mobTweens[root] = newTw
+										newTw:Play()
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
 end
 
 local function safeAntiVoidY(y)
@@ -595,6 +676,7 @@ end
 -- Loops
 -- ======================================================================
 local skillIndex, skillAcc, skillBusy = 1, 0, false
+local pullAcc = 0
 
 connect(RunService.Heartbeat:Connect(function(dt)
 	local shouldAttack = Config.FastAttack or (Config.AutoFarm and Config.AutoEnableFastAttack)
@@ -620,6 +702,17 @@ end))
 connect(RunService.Heartbeat:Connect(function(dt)
 	applyCharacterStats()
 	applyNoclip()
+
+	if Config.PullMobs then
+		pullAcc += dt
+		if pullAcc >= 0.12 then
+			pullAcc = 0
+			pullNearbyMobs()
+		end
+	elseif next(mobTweens) ~= nil then
+		clearMobTweens()
+	end
+
 	if not Config.AutoFarm then
 		resetFarmAnchor()
 		if activeTween then activeTween:Cancel(); activeTween = nil end
@@ -699,6 +792,7 @@ end)
 connect(LocalPlayer.CharacterAdded:Connect(function()
 	origWalkSpeed, origJumpPower, origUseJumpPower = nil, nil, nil
 	resetFarmAnchor()
+	clearMobTweens()
 	table.clear(savedNoclip)
 	if activeTween then activeTween:Cancel(); activeTween = nil end
 	if fishTween then fishTween:Cancel(); fishTween = nil end
@@ -711,7 +805,7 @@ end))
 local Window = Rayfield:CreateWindow({
 	Name = "RedroseHub",
 	LoadingTitle = "RedroseHub",
-	LoadingSubtitle = "Combat, AutoFarm, Auto Fish, Teleport & Player",
+	LoadingSubtitle = "Combat, AutoFarm, PullMobs, Auto Fish & Player",
 	ConfigurationSaving = { Enabled = false },
 })
 
@@ -887,6 +981,42 @@ FarmTab:CreateSection("Position Settings")
 FarmTab:CreateSlider({ Name = "Distance (Studs)", Range = { 1, 200 }, Increment = 1, Suffix = " studs", CurrentValue = Config.FarmDistance, Flag = "FarmDistanceSlider", Callback = function(v) Config.FarmDistance = v end })
 FarmTab:CreateSlider({ Name = "Height (Studs)", Range = { 1, 200 }, Increment = 1, Suffix = " studs", CurrentValue = Config.FarmHeight, Flag = "FarmHeightSlider", Callback = function(v) Config.FarmHeight = v end })
 FarmTab:CreateSlider({ Name = "Orbit Speed", Range = { 1, 20 }, Increment = 1, Suffix = " spd", CurrentValue = Config.FarmOrbitSpeed, Flag = "FarmOrbitSpeedSlider", Callback = function(v) Config.FarmOrbitSpeed = v end })
+
+FarmTab:CreateSection("Pull Mobs")
+FarmTab:CreateToggle({
+	Name = "Pull Mobs",
+	CurrentValue = false,
+	Flag = "PullMobsToggle",
+	Callback = function(v)
+		Config.PullMobs = v
+		if not v then clearMobTweens() end
+	end,
+})
+FarmTab:CreateSlider({
+	Name = "Pull Radius (Studs)",
+	Range = { 1, 250 },
+	Increment = 5,
+	Suffix = " studs",
+	CurrentValue = Config.PullRadius,
+	Flag = "PullRadiusSlider",
+	Callback = function(v) Config.PullRadius = v end,
+})
+FarmTab:CreateSlider({
+	Name = "Pull Distance (Studs)",
+	Range = { 5, 40 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = Config.PullDistance,
+	Flag = "PullDistanceSlider",
+	Callback = function(v) Config.PullDistance = v end,
+})
+FarmTab:CreateDropdown({
+	Name = "Pull Mode",
+	Options = { "Tween", "Anchor" },
+	CurrentOption = { Config.PullMode },
+	Flag = "PullModeDropdown",
+	Callback = function(opt) local c = type(opt) == "table" and opt[1] or opt; if c then Config.PullMode = c end end,
+})
 
 -- Tab 3: Auto Fish
 local FishTab = Window:CreateTab("Auto Fish", 4483362458)
