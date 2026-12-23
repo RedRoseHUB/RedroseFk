@@ -7,6 +7,7 @@ local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local ProximityPromptService = game:GetService("ProximityPromptService")
+local VirtualUser = game:GetService("VirtualUser")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
@@ -42,6 +43,7 @@ local SellAllFishRemote = MerchantRemotes and MerchantRemotes:FindFirstChild("Se
 local Config = {
 	-- Fast Attack
 	FastAttack = false,
+	StopAttackAnimations = false,
 	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword"
 	CursedCombo = "Auto 1/2/3",
 	KatanaCombo = "Auto All",
@@ -57,9 +59,10 @@ local Config = {
 	FarmTarget = "All (Nearest)",
 	FarmMoveMode = "Tween", -- "Tween" or "Teleport"
 	FarmPosition = "Behind", -- "Behind", "Above", "Under", "Orbit"
-	FarmDistance = 6,
-	FarmHeight = 2,
-	FarmOrbitSpeed = 8,
+	FarmRadius = 150, -- 10..800 studs from farm anchor
+	FarmDistance = 6, -- 1..200 studs
+	FarmHeight = 2, -- 1..200 studs
+	FarmOrbitSpeed = 8, -- 1..20
 	FarmTweenSpeed = 90,
 	AutoEnableFastAttack = true,
 
@@ -82,6 +85,7 @@ local Config = {
 	JumpPowerEnabled = false,
 	JumpPowerValue = 50,
 	Noclip = false,
+	AntiAFK = false,
 	AntiLag = false,
 	FPSBoost = false,
 	InstantProximityPrompt = false,
@@ -177,6 +181,8 @@ local orbitAngle = 0
 local origWalkSpeed = nil
 local origJumpPower = nil
 local origUseJumpPower = nil
+local farmAnchorPos = nil
+local noTargetNotified = false
 
 local function connect(conn)
 	if conn then
@@ -198,6 +204,35 @@ local function getHRP()
 	local c = getChar()
 	if not c then return nil end
 	return c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart
+end
+
+local function resetFarmAnchor()
+	farmAnchorPos = nil
+	noTargetNotified = false
+end
+
+local function ensureFarmAnchor()
+	if farmAnchorPos then return farmAnchorPos end
+	local hrp = getHRP()
+	if hrp then
+		farmAnchorPos = hrp.Position
+	end
+	return farmAnchorPos
+end
+
+local function stopAttackAnimations()
+	local hum = getHum()
+	if not hum then return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	local tracks = animator and animator:GetPlayingAnimationTracks() or hum:GetPlayingAnimationTracks()
+	for _, track in ipairs(tracks) do
+		local prio = track.Priority
+		if prio ~= Enum.AnimationPriority.Idle and prio ~= Enum.AnimationPriority.Movement and prio ~= Enum.AnimationPriority.Core then
+			pcall(function()
+				track:Stop(0)
+			end)
+		end
+	end
 end
 
 local function isSkillUnlocked(name)
@@ -259,6 +294,9 @@ local function fireSkill(skillName)
 			RequestSkillUse:FireServer(skillName)
 		end)
 	end
+	if Config.StopAttackAnimations then
+		stopAttackAnimations()
+	end
 end
 
 -- ======================================================================
@@ -299,10 +337,14 @@ local function matchesFarmFilter(model)
 	end
 end
 
-local function findNearestMob()
+local function findNearestMobInRadius()
 	local myRoot = getHRP()
 	if not myRoot then return nil end
 
+	local anchor = ensureFarmAnchor()
+	if not anchor then return nil end
+
+	local maxRadius = math.clamp(Config.FarmRadius, 10, 800)
 	local folderOrder = { "Mobs", "Bosses", "ClientMobs" }
 	local bestModel, bestRoot, bestDist = nil, nil, math.huge
 	local seen = {}
@@ -314,12 +356,15 @@ local function findNearestMob()
 				if obj:IsA("Model") and not seen[obj] and matchesFarmFilter(obj) and isMobAlive(obj) then
 					local root = getMobRoot(obj)
 					if root then
-						local dist = (root.Position - myRoot.Position).Magnitude
-						if dist < bestDist then
-							seen[obj] = true
-							bestDist = dist
-							bestModel = obj
-							bestRoot = root
+						local radiusDist = (root.Position - anchor).Magnitude
+						if radiusDist <= maxRadius then
+							local dist = (root.Position - myRoot.Position).Magnitude
+							if dist < bestDist then
+								seen[obj] = true
+								bestDist = dist
+								bestModel = obj
+								bestRoot = root
+							end
 						end
 					end
 				end
@@ -344,8 +389,8 @@ end
 local function computeFarmCFrame(targetRoot, dt)
 	local targetCF = targetRoot.CFrame
 	local pos = targetCF.Position
-	local dist = math.clamp(Config.FarmDistance, 1, 20)
-	local height = math.clamp(Config.FarmHeight, 1, 20)
+	local dist = math.clamp(Config.FarmDistance, 1, 200)
+	local height = math.clamp(Config.FarmHeight, 1, 200)
 	local mode = Config.FarmPosition
 
 	if mode == "Behind" then
@@ -417,6 +462,10 @@ local function teleportToCFrame(targetCF)
 	else
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.CFrame = targetCF
+	end
+	if Config.AutoFarm then
+		farmAnchorPos = targetCF.Position
+		noTargetNotified = false
 	end
 	return true
 end
@@ -581,6 +630,14 @@ local function applyNoclip()
 	end
 end
 
+connect(LocalPlayer.Idled:Connect(function()
+	if not Config.AntiAFK then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
+end))
+
 local function applyAntiLag()
 	if not Config.AntiLag or antiLagApplied then return end
 	antiLagApplied = true
@@ -675,6 +732,10 @@ connect(RunService.Heartbeat:Connect(function(dt)
 		return
 	end
 
+	if Config.StopAttackAnimations then
+		stopAttackAnimations()
+	end
+
 	skillAcc += dt
 	if skillAcc < math.max(0, Config.ComboInterval) then
 		return
@@ -703,6 +764,7 @@ connect(RunService.Heartbeat:Connect(function(dt)
 	applyNoclip()
 
 	if not Config.AutoFarm then
+		resetFarmAnchor()
 		if activeTween then
 			activeTween:Cancel()
 			activeTween = nil
@@ -713,9 +775,25 @@ connect(RunService.Heartbeat:Connect(function(dt)
 	local hrp = getHRP()
 	if not hrp then return end
 
-	local _, targetRoot = findNearestMob()
-	if not targetRoot then return end
+	ensureFarmAnchor()
+	local _, targetRoot = findNearestMobInRadius()
+	if not targetRoot then
+		if activeTween then
+			activeTween:Cancel()
+			activeTween = nil
+		end
+		if not noTargetNotified then
+			noTargetNotified = true
+			Rayfield:Notify({
+				Title = "RedroseHub",
+				Content = "No mobs found within " .. tostring(Config.FarmRadius) .. " studs radius.",
+				Duration = 2.5,
+			})
+		end
+		return
+	end
 
+	noTargetNotified = false
 	local goalCF = computeFarmCFrame(targetRoot, dt)
 	local dist = (goalCF.Position - hrp.Position).Magnitude
 
@@ -796,6 +874,7 @@ connect(LocalPlayer.CharacterAdded:Connect(function()
 	origWalkSpeed = nil
 	origJumpPower = nil
 	origUseJumpPower = nil
+	resetFarmAnchor()
 	table.clear(savedNoclip)
 	if activeTween then activeTween:Cancel(); activeTween = nil end
 	if fishTween then fishTween:Cancel(); fishTween = nil end
@@ -823,6 +902,18 @@ CombatTab:CreateToggle({
 		Config.FastAttack = v
 		skillIndex = 1
 		skillAcc = 0
+	end,
+})
+
+CombatTab:CreateToggle({
+	Name = "Stop Attack Animations",
+	CurrentValue = false,
+	Flag = "StopAttackAnimationsToggle",
+	Callback = function(v)
+		Config.StopAttackAnimations = v
+		if v then
+			stopAttackAnimations()
+		end
 	end,
 })
 
@@ -1017,7 +1108,15 @@ FarmTab:CreateToggle({
 	Name = "Auto Farm",
 	CurrentValue = false,
 	Flag = "AutoFarmToggle",
-	Callback = function(v) Config.AutoFarm = v end,
+	Callback = function(v)
+		Config.AutoFarm = v
+		if v then
+			ensureFarmAnchor()
+			noTargetNotified = false
+		else
+			resetFarmAnchor()
+		end
+	end,
 })
 FarmTab:CreateToggle({
 	Name = "Auto Fast Attack While Farming",
@@ -1033,6 +1132,18 @@ FarmTab:CreateDropdown({
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
 		if chosen then Config.FarmTarget = chosen end
+	end,
+})
+FarmTab:CreateSlider({
+	Name = "Farm Radius (Studs)",
+	Range = { 10, 800 },
+	Increment = 10,
+	Suffix = " studs",
+	CurrentValue = Config.FarmRadius,
+	Flag = "FarmRadiusSlider",
+	Callback = function(v)
+		Config.FarmRadius = v
+		noTargetNotified = false
 	end,
 })
 FarmTab:CreateDropdown({
@@ -1056,10 +1167,10 @@ FarmTab:CreateDropdown({
 	end,
 })
 
-FarmTab:CreateSection("Position Settings (1 - 20)")
+FarmTab:CreateSection("Position Settings")
 FarmTab:CreateSlider({
 	Name = "Distance (Studs)",
-	Range = { 1, 20 },
+	Range = { 1, 200 },
 	Increment = 1,
 	Suffix = " studs",
 	CurrentValue = Config.FarmDistance,
@@ -1068,7 +1179,7 @@ FarmTab:CreateSlider({
 })
 FarmTab:CreateSlider({
 	Name = "Height (Studs)",
-	Range = { 1, 20 },
+	Range = { 1, 200 },
 	Increment = 1,
 	Suffix = " studs",
 	CurrentValue = Config.FarmHeight,
@@ -1267,6 +1378,12 @@ PlayerTab:CreateToggle({
 })
 
 PlayerTab:CreateSection("Performance & Utility")
+PlayerTab:CreateToggle({
+	Name = "Anti-AFK",
+	CurrentValue = false,
+	Flag = "AntiAFKToggle",
+	Callback = function(v) Config.AntiAFK = v end,
+})
 PlayerTab:CreateToggle({
 	Name = "AntiLag",
 	CurrentValue = false,
