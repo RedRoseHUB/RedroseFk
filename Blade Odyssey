@@ -44,7 +44,7 @@ local Config = {
 	-- Fast Attack
 	FastAttack = false,
 	StopAttackAnimations = false,
-	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger"
+	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger", "Flame Fruit"
 	CursedCombo = "Auto All",
 	KatanaCombo = "Auto All",
 	ElucidatorCombo = "Auto All",
@@ -52,6 +52,7 @@ local Config = {
 	ZaWarudoCombo = "Auto All",
 	CompassCombo = "Auto All",
 	ShadowDaggerCombo = "Auto All",
+	FlameFruitCombo = "Auto All",
 	AutoRelease = true,
 	ReleaseDelay = 0.08,
 	ComboInterval = 0.0,
@@ -126,6 +127,15 @@ local SHADOW_DAGGER_SKILLS = {
 	"Shadow Blink",
 	"Shadow Dagger",
 }
+local FLAME_FRUIT_SKILLS = {
+	"AceAttack1",
+	"AceAttack2",
+	"AceAttack3",
+	"Fire Meteor",
+	"Fire Pistol",
+	"Fire Star",
+	"Fire Tornado",
+}
 
 local HOLD_SKILLS = {
 	["Blade Wave"] = true,
@@ -138,6 +148,10 @@ local HOLD_SKILLS = {
 	["Compass Combo"] = true,
 	["Shadow Blink"] = true,
 	["Shadow Dagger"] = true,
+	["Fire Meteor"] = true,
+	["Fire Pistol"] = true,
+	["Fire Star"] = true,
+	["Fire Tornado"] = true,
 }
 
 local MOB_OPTIONS = {
@@ -311,6 +325,11 @@ local function getActiveSkillPool()
 			return { Config.ShadowDaggerCombo }
 		end
 		return SHADOW_DAGGER_SKILLS
+	elseif Config.Category == "Flame Fruit" then
+		if Config.FlameFruitCombo ~= "Auto All" then
+			return { Config.FlameFruitCombo }
+		end
+		return FLAME_FRUIT_SKILLS
 	end
 
 	-- Cursed
@@ -977,6 +996,7 @@ local groups = {
 	["Za Warudo"] = {},
 	Compass = {},
 	["Shadow Dagger"] = {},
+	["Flame Fruit"] = {},
 }
 
 local function findElementGui(element)
@@ -1049,12 +1069,16 @@ local function applyCategoryVisibility(category)
 	fallbackHideTitle("Shadow Dagger Combo", category == "Shadow Dagger")
 	fallbackHideTitle("Shadow Dagger Mode", category == "Shadow Dagger")
 
+	fallbackHideTitle("Flame Fruit Combo", category == "Flame Fruit")
+	fallbackHideTitle("Flame Fruit Mode", category == "Flame Fruit")
+
 	local showHold = (
 		category == "Katana"
 		or category == "Elucidator"
 		or category == "Za Warudo"
 		or category == "Compass"
 		or category == "Shadow Dagger"
+		or category == "Flame Fruit"
 	)
 	fallbackHideTitle("Auto Release (Hold Skills)", showHold)
 	fallbackHideTitle("Release Delay", showHold)
@@ -1064,7 +1088,7 @@ end
 
 CombatTab:CreateDropdown({
 	Name = "Equipment Category",
-	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger" },
+	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger", "Flame Fruit" },
 	CurrentOption = { Config.Category },
 	Flag = "EquipmentCategoryDropdown",
 	Callback = function(opt)
@@ -1166,6 +1190,19 @@ table.insert(groups["Shadow Dagger"], CombatTab:CreateDropdown({
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
 		if chosen then Config.ShadowDaggerCombo = chosen; skillIndex = 1 end
+	end,
+}))
+
+-- Flame Fruit Group
+table.insert(groups["Flame Fruit"], CombatTab:CreateSection("Flame Fruit Combo"))
+table.insert(groups["Flame Fruit"], CombatTab:CreateDropdown({
+	Name = "Flame Fruit Mode",
+	Options = { "Auto All", "AceAttack1", "AceAttack2", "AceAttack3", "Fire Meteor", "Fire Pistol", "Fire Star", "Fire Tornado" },
+	CurrentOption = { Config.FlameFruitCombo },
+	Flag = "FlameFruitModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.FlameFruitCombo = chosen; skillIndex = 1 end
 	end,
 }))
 
