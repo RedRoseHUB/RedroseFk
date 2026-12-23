@@ -44,12 +44,14 @@ local Config = {
 	-- Fast Attack
 	FastAttack = false,
 	StopAttackAnimations = false,
-	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo"
+	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger"
 	CursedCombo = "Auto All",
 	KatanaCombo = "Auto All",
 	ElucidatorCombo = "Auto All",
 	MagmaCombo = "Auto All",
 	ZaWarudoCombo = "Auto All",
+	CompassCombo = "Auto All",
+	ShadowDaggerCombo = "Auto All",
 	AutoRelease = true,
 	ReleaseDelay = 0.08,
 	ComboInterval = 0.0,
@@ -110,6 +112,20 @@ local ZAWARUDO_SKILLS = {
 	"Road Roller!",
 	"ZA WARUDO!!!",
 }
+local COMPASS_SKILLS = {
+	"CompassPunch1",
+	"CompassPunch2",
+	"CompassPunch3",
+	"Compass Combo",
+	"Compass Needle",
+}
+local SHADOW_DAGGER_SKILLS = {
+	"DaggerSlash1",
+	"DaggerSlash2",
+	"DaggerSlash3",
+	"Shadow Blink",
+	"Shadow Dagger",
+}
 
 local HOLD_SKILLS = {
 	["Blade Wave"] = true,
@@ -119,6 +135,9 @@ local HOLD_SKILLS = {
 	["Muda Muda Muda"] = true,
 	["Road Roller!"] = true,
 	["ZA WARUDO!!!"] = true,
+	["Compass Combo"] = true,
+	["Shadow Blink"] = true,
+	["Shadow Dagger"] = true,
 }
 
 local MOB_OPTIONS = {
@@ -282,6 +301,16 @@ local function getActiveSkillPool()
 			return { Config.ZaWarudoCombo }
 		end
 		return ZAWARUDO_SKILLS
+	elseif Config.Category == "Compass" then
+		if Config.CompassCombo ~= "Auto All" then
+			return { Config.CompassCombo }
+		end
+		return COMPASS_SKILLS
+	elseif Config.Category == "Shadow Dagger" then
+		if Config.ShadowDaggerCombo ~= "Auto All" then
+			return { Config.ShadowDaggerCombo }
+		end
+		return SHADOW_DAGGER_SKILLS
 	end
 
 	-- Cursed
@@ -946,6 +975,8 @@ local groups = {
 	Elucidator = {},
 	["Magma Sword"] = {},
 	["Za Warudo"] = {},
+	Compass = {},
+	["Shadow Dagger"] = {},
 }
 
 local function findElementGui(element)
@@ -1012,7 +1043,19 @@ local function applyCategoryVisibility(category)
 	fallbackHideTitle("Za Warudo Combo", category == "Za Warudo")
 	fallbackHideTitle("Za Warudo Mode", category == "Za Warudo")
 
-	local showHold = (category == "Katana" or category == "Elucidator" or category == "Za Warudo")
+	fallbackHideTitle("Compass Combo", category == "Compass")
+	fallbackHideTitle("Compass Mode", category == "Compass")
+
+	fallbackHideTitle("Shadow Dagger Combo", category == "Shadow Dagger")
+	fallbackHideTitle("Shadow Dagger Mode", category == "Shadow Dagger")
+
+	local showHold = (
+		category == "Katana"
+		or category == "Elucidator"
+		or category == "Za Warudo"
+		or category == "Compass"
+		or category == "Shadow Dagger"
+	)
 	fallbackHideTitle("Auto Release (Hold Skills)", showHold)
 	fallbackHideTitle("Release Delay", showHold)
 
@@ -1021,7 +1064,7 @@ end
 
 CombatTab:CreateDropdown({
 	Name = "Equipment Category",
-	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo" },
+	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo", "Compass", "Shadow Dagger" },
 	CurrentOption = { Config.Category },
 	Flag = "EquipmentCategoryDropdown",
 	Callback = function(opt)
@@ -1097,6 +1140,32 @@ table.insert(groups["Za Warudo"], CombatTab:CreateDropdown({
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
 		if chosen then Config.ZaWarudoCombo = chosen; skillIndex = 1 end
+	end,
+}))
+
+-- Compass Group
+table.insert(groups.Compass, CombatTab:CreateSection("Compass Combo"))
+table.insert(groups.Compass, CombatTab:CreateDropdown({
+	Name = "Compass Mode",
+	Options = { "Auto All", "CompassPunch1", "CompassPunch2", "CompassPunch3", "Compass Combo", "Compass Needle" },
+	CurrentOption = { Config.CompassCombo },
+	Flag = "CompassModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.CompassCombo = chosen; skillIndex = 1 end
+	end,
+}))
+
+-- Shadow Dagger Group
+table.insert(groups["Shadow Dagger"], CombatTab:CreateSection("Shadow Dagger Combo"))
+table.insert(groups["Shadow Dagger"], CombatTab:CreateDropdown({
+	Name = "Shadow Dagger Mode",
+	Options = { "Auto All", "DaggerSlash1", "DaggerSlash2", "DaggerSlash3", "Shadow Blink", "Shadow Dagger" },
+	CurrentOption = { Config.ShadowDaggerCombo },
+	Flag = "ShadowDaggerModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.ShadowDaggerCombo = chosen; skillIndex = 1 end
 	end,
 }))
 
