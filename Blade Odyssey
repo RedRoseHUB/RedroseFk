@@ -44,11 +44,12 @@ local Config = {
 	-- Fast Attack
 	FastAttack = false,
 	StopAttackAnimations = false,
-	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword"
-	CursedCombo = "Auto 1/2/3",
+	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo"
+	CursedCombo = "Auto All",
 	KatanaCombo = "Auto All",
 	ElucidatorCombo = "Auto All",
 	MagmaCombo = "Auto All",
+	ZaWarudoCombo = "Auto All",
 	AutoRelease = true,
 	ReleaseDelay = 0.08,
 	ComboInterval = 0.0,
@@ -91,16 +92,33 @@ local Config = {
 	InstantProximityPrompt = false,
 }
 
-local CURSED_SKILLS = { "CursedPunch1", "CursedPunch2", "CursedPunch3" }
+local CURSED_SKILLS = {
+	"CursedPunch1",
+	"CursedPunch2",
+	"CursedPunch3",
+	"Black Flash",
+	"Cursed Slam",
+}
 local KATANA_SKILLS = { "Dual Slash", "Blade Wave", "Blade Mastery" }
 local ELUCIDATOR_SKILLS = { "KiritoSlash1", "KiritoSlash2", "Duality Dash", "Repulsion Glitch" }
 local MAGMA_SKILLS = { "MagmaSlash1", "MagmaSlash2", "MagmaSlash3", "Igneous Star", "Lava Fissure", "Vulcanic Stones" }
+local ZAWARUDO_SKILLS = {
+	"Checkmate",
+	"DioPunch1",
+	"DioPunch2",
+	"Muda Muda Muda",
+	"Road Roller!",
+	"ZA WARUDO!!!",
+}
 
 local HOLD_SKILLS = {
 	["Blade Wave"] = true,
 	["Blade Mastery"] = true,
 	["Duality Dash"] = true,
 	["Repulsion Glitch"] = true,
+	["Muda Muda Muda"] = true,
+	["Road Roller!"] = true,
+	["ZA WARUDO!!!"] = true,
 }
 
 local MOB_OPTIONS = {
@@ -259,10 +277,15 @@ local function getActiveSkillPool()
 			return { Config.MagmaCombo }
 		end
 		return MAGMA_SKILLS
+	elseif Config.Category == "Za Warudo" then
+		if Config.ZaWarudoCombo ~= "Auto All" then
+			return { Config.ZaWarudoCombo }
+		end
+		return ZAWARUDO_SKILLS
 	end
 
 	-- Cursed
-	if Config.CursedCombo ~= "Auto 1/2/3" then
+	if Config.CursedCombo ~= "Auto All" then
 		return { Config.CursedCombo }
 	end
 
@@ -922,6 +945,7 @@ local groups = {
 	Katana = {},
 	Elucidator = {},
 	["Magma Sword"] = {},
+	["Za Warudo"] = {},
 }
 
 local function findElementGui(element)
@@ -985,7 +1009,10 @@ local function applyCategoryVisibility(category)
 	fallbackHideTitle("Magma Sword Combo", category == "Magma Sword")
 	fallbackHideTitle("Magma Sword Mode", category == "Magma Sword")
 
-	local showHold = (category == "Katana" or category == "Elucidator")
+	fallbackHideTitle("Za Warudo Combo", category == "Za Warudo")
+	fallbackHideTitle("Za Warudo Mode", category == "Za Warudo")
+
+	local showHold = (category == "Katana" or category == "Elucidator" or category == "Za Warudo")
 	fallbackHideTitle("Auto Release (Hold Skills)", showHold)
 	fallbackHideTitle("Release Delay", showHold)
 
@@ -994,7 +1021,7 @@ end
 
 CombatTab:CreateDropdown({
 	Name = "Equipment Category",
-	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword" },
+	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword", "Za Warudo" },
 	CurrentOption = { Config.Category },
 	Flag = "EquipmentCategoryDropdown",
 	Callback = function(opt)
@@ -1012,7 +1039,7 @@ CombatTab:CreateDropdown({
 table.insert(groups.Cursed, CombatTab:CreateSection("Cursed Combo"))
 table.insert(groups.Cursed, CombatTab:CreateDropdown({
 	Name = "Cursed Mode",
-	Options = { "Auto 1/2/3", "CursedPunch1", "CursedPunch2", "CursedPunch3" },
+	Options = { "Auto All", "CursedPunch1", "CursedPunch2", "CursedPunch3", "Black Flash", "Cursed Slam" },
 	CurrentOption = { Config.CursedCombo },
 	Flag = "CursedModeDropdown",
 	Callback = function(opt)
@@ -1057,6 +1084,19 @@ table.insert(groups["Magma Sword"], CombatTab:CreateDropdown({
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
 		if chosen then Config.MagmaCombo = chosen; skillIndex = 1 end
+	end,
+}))
+
+-- Za Warudo Group
+table.insert(groups["Za Warudo"], CombatTab:CreateSection("Za Warudo Combo"))
+table.insert(groups["Za Warudo"], CombatTab:CreateDropdown({
+	Name = "Za Warudo Mode",
+	Options = { "Auto All", "Checkmate", "DioPunch1", "DioPunch2", "Muda Muda Muda", "Road Roller!", "ZA WARUDO!!!" },
+	CurrentOption = { Config.ZaWarudoCombo },
+	Flag = "ZaWarudoModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.ZaWarudoCombo = chosen; skillIndex = 1 end
 	end,
 }))
 
