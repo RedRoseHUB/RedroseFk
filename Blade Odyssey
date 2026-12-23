@@ -1,4 +1,4 @@
--- RedroseHub | Combat + AutoFarm + Auto Fish + Player (Rayfield UI)
+-- RedroseHub | Combat + AutoFarm + Auto Fish + Teleport + Player (Rayfield UI)
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -42,9 +42,11 @@ local SellAllFishRemote = MerchantRemotes and MerchantRemotes:FindFirstChild("Se
 local Config = {
 	-- Fast Attack
 	FastAttack = false,
-	Category = "Cursed", -- "Cursed" or "Katana"
+	Category = "Cursed", -- "Cursed", "Katana", "Elucidator", "Magma Sword"
 	CursedCombo = "Auto 1/2/3",
 	KatanaCombo = "Auto All",
+	ElucidatorCombo = "Auto All",
+	MagmaCombo = "Auto All",
 	AutoRelease = true,
 	ReleaseDelay = 0.08,
 	ComboInterval = 0.0,
@@ -69,6 +71,11 @@ local Config = {
 	AutoSellFish = false,
 	AutoSellInterval = 15,
 
+	-- Teleport
+	SelectedIsland = "Floating Village",
+	SelectedNPC = "Dungeon Tower",
+	TeleportMode = "Teleport", -- "Teleport" or "Tween"
+
 	-- Player
 	LoopWalkSpeed = false,
 	WalkSpeedValue = 16,
@@ -82,24 +89,80 @@ local Config = {
 
 local CURSED_SKILLS = { "CursedPunch1", "CursedPunch2", "CursedPunch3" }
 local KATANA_SKILLS = { "Dual Slash", "Blade Wave", "Blade Mastery" }
+local ELUCIDATOR_SKILLS = { "KiritoSlash1", "KiritoSlash2", "Duality Dash", "Repulsion Glitch" }
+local MAGMA_SKILLS = { "MagmaSlash1", "MagmaSlash2", "MagmaSlash3", "Igneous Star", "Lava Fissure", "Vulcanic Stones" }
+
 local HOLD_SKILLS = {
 	["Blade Wave"] = true,
 	["Blade Mastery"] = true,
+	["Duality Dash"] = true,
+	["Repulsion Glitch"] = true,
 }
 
 local MOB_OPTIONS = {
 	"All (Nearest)",
 	"Bosses Only",
+	"AbyssalBeast",
 	"Bandit",
 	"Bandit Chief",
 	"Berserker Armor",
+	"Caveman",
 	"Colossal Titan",
+	"DesertStatue",
+	"FallenAngel",
+	"Ghoul",
+	"GiantStatue",
+	"IceKnight",
 	"Magma Demon",
+	"Pirate",
 	"Pirate Captain",
+	"Redmane",
 	"Rize",
+	"SkullKnight",
 	"Starscourge Demigod",
 	"Thunder God",
 	"Training Dummy",
+}
+
+local ISLAND_OPTIONS = {
+	"Ancient Tree",
+	"Floating Village",
+	"Mushroom Village",
+	"Neon Oasis",
+	"Red Valley",
+	"Rush Altar",
+	"Shadow Realm",
+	"Shiganshina District",
+	"Skull Island",
+	"Sky Island",
+	"Snow Peaks",
+}
+
+local NPC_OPTIONS = {
+	"Dungeon Tower",
+	"Gambler",
+	"Group Reward",
+	"Races",
+	"Redeem Codes",
+	"Slot Keeper",
+	"Trait Altar",
+	"Update Log",
+	"Void Dealer",
+	"Merchant: Abyss Merchant",
+	"Merchant: Alchemist",
+	"Merchant: Bizarre Cowboy",
+	"Merchant: Bizarre Merchant",
+	"Merchant: Chef",
+	"Merchant: Dungeon Merchant",
+	"Merchant: Fisherman",
+	"Merchant: Fruit Merchant",
+	"Merchant: Goddess",
+	"Merchant: Hunter",
+	"Merchant: Pirate Merchant",
+	"Merchant: Rookie Merchant",
+	"Merchant: Snow Witch",
+	"Merchant: Void Artisan",
+	"Merchant: Weird Girl",
 }
 
 local connections = {}
@@ -109,6 +172,7 @@ local antiLagApplied = false
 local fpsBoostApplied = false
 local activeTween = nil
 local fishTween = nil
+local tpTween = nil
 local orbitAngle = 0
 local origWalkSpeed = nil
 local origJumpPower = nil
@@ -150,8 +214,19 @@ local function getActiveSkillPool()
 			return { Config.KatanaCombo }
 		end
 		return KATANA_SKILLS
+	elseif Config.Category == "Elucidator" then
+		if Config.ElucidatorCombo ~= "Auto All" then
+			return { Config.ElucidatorCombo }
+		end
+		return ELUCIDATOR_SKILLS
+	elseif Config.Category == "Magma Sword" then
+		if Config.MagmaCombo ~= "Auto All" then
+			return { Config.MagmaCombo }
+		end
+		return MAGMA_SKILLS
 	end
 
+	-- Cursed
 	if Config.CursedCombo ~= "Auto 1/2/3" then
 		return { Config.CursedCombo }
 	end
@@ -292,6 +367,82 @@ local function computeFarmCFrame(targetRoot, dt)
 	end
 
 	return CFrame.lookAt(pos - (targetCF.LookVector * dist), pos)
+end
+
+-- ======================================================================
+-- Teleport Helpers (Islands & NPCs)
+-- ======================================================================
+local function extractTargetCFrame(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.CFrame + Vector3.new(0, 4, 0)
+	end
+	if inst:IsA("Model") then
+		local root = inst:FindFirstChild("HumanoidRootPart")
+			or inst:FindFirstChild("PromptPart")
+			or inst:FindFirstChild("Rig")
+			or inst.PrimaryPart
+		if root and root:IsA("BasePart") then
+			return root.CFrame + Vector3.new(0, 4, 0)
+		end
+		return inst:GetPivot() + Vector3.new(0, 4, 0)
+	end
+	for _, desc in ipairs(inst:GetDescendants()) do
+		if desc:IsA("BasePart") and (desc.Name == "HumanoidRootPart" or desc.Name == "PromptPart" or desc.Name == "RootPart") then
+			return desc.CFrame + Vector3.new(0, 4, 0)
+		end
+	end
+	for _, desc in ipairs(inst:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			return desc.CFrame + Vector3.new(0, 4, 0)
+		end
+	end
+	return nil
+end
+
+local function teleportToCFrame(targetCF)
+	local hrp = getHRP()
+	if not hrp or not targetCF then return false end
+
+	if tpTween then
+		tpTween:Cancel()
+		tpTween = nil
+	end
+
+	if Config.TeleportMode == "Tween" then
+		local dist = (targetCF.Position - hrp.Position).Magnitude
+		local duration = math.clamp(dist / 120, 0.1, 1.5)
+		tpTween = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = targetCF })
+		tpTween:Play()
+	else
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = targetCF
+	end
+	return true
+end
+
+local function teleportToIsland(name)
+	local portals = Workspace:FindFirstChild("Portals")
+	local target = portals and portals:FindFirstChild(name)
+	local cf = extractTargetCFrame(target)
+	return teleportToCFrame(cf)
+end
+
+local function teleportToNPC(entry)
+	local interactables = Workspace:FindFirstChild("Interactables")
+	if not interactables then return false end
+
+	local target = nil
+	if entry:sub(1, 10) == "Merchant: " then
+		local merchantName = entry:sub(11)
+		local merchants = interactables:FindFirstChild("Merchants")
+		target = merchants and merchants:FindFirstChild(merchantName)
+	else
+		target = interactables:FindFirstChild(entry)
+	end
+
+	local cf = extractTargetCFrame(target)
+	return teleportToCFrame(cf)
 end
 
 -- ======================================================================
@@ -646,14 +797,9 @@ connect(LocalPlayer.CharacterAdded:Connect(function()
 	origJumpPower = nil
 	origUseJumpPower = nil
 	table.clear(savedNoclip)
-	if activeTween then
-		activeTween:Cancel()
-		activeTween = nil
-	end
-	if fishTween then
-		fishTween:Cancel()
-		fishTween = nil
-	end
+	if activeTween then activeTween:Cancel(); activeTween = nil end
+	if fishTween then fishTween:Cancel(); fishTween = nil end
+	if tpTween then tpTween:Cancel(); tpTween = nil end
 end))
 
 -- ======================================================================
@@ -662,7 +808,7 @@ end))
 local Window = Rayfield:CreateWindow({
 	Name = "RedroseHub",
 	LoadingTitle = "RedroseHub",
-	LoadingSubtitle = "Combat, AutoFarm, Auto Fish & Player",
+	LoadingSubtitle = "Combat, AutoFarm, Auto Fish, Teleport & Player",
 	ConfigurationSaving = { Enabled = false },
 })
 
@@ -680,8 +826,12 @@ CombatTab:CreateToggle({
 	end,
 })
 
-local cursedElements = {}
-local katanaElements = {}
+local groups = {
+	Cursed = {},
+	Katana = {},
+	Elucidator = {},
+	["Magma Sword"] = {},
+}
 
 local function findElementGui(element)
 	if typeof(element) == "Instance" then
@@ -698,7 +848,9 @@ local function findElementGui(element)
 	return nil
 end
 
-local function setElementsVisible(list, visible)
+local function setGroupVisible(name, visible)
+	local list = groups[name]
+	if not list then return end
 	for _, el in ipairs(list) do
 		local gui = findElementGui(el)
 		if gui and gui:IsA("GuiObject") then
@@ -707,7 +859,7 @@ local function setElementsVisible(list, visible)
 	end
 end
 
-local function fallbackHideByTitle(titleText, visible)
+local function fallbackHideTitle(titleText, visible)
 	local roots = { CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui") }
 	for _, root in ipairs(roots) do
 		if root then
@@ -726,28 +878,37 @@ local function fallbackHideByTitle(titleText, visible)
 end
 
 local function applyCategoryVisibility(category)
-	local isKatana = (category == "Katana")
-	setElementsVisible(cursedElements, not isKatana)
-	setElementsVisible(katanaElements, isKatana)
+	for name in pairs(groups) do
+		setGroupVisible(name, name == category)
+	end
 
-	fallbackHideByTitle("Cursed Combo", not isKatana)
-	fallbackHideByTitle("Cursed Mode", not isKatana)
-	fallbackHideByTitle("Katana Combo", isKatana)
-	fallbackHideByTitle("Katana Mode", isKatana)
-	fallbackHideByTitle("Auto Release (Hold Skills)", isKatana)
-	fallbackHideByTitle("Release Delay", isKatana)
+	fallbackHideTitle("Cursed Combo", category == "Cursed")
+	fallbackHideTitle("Cursed Mode", category == "Cursed")
+
+	fallbackHideTitle("Katana Combo", category == "Katana")
+	fallbackHideTitle("Katana Mode", category == "Katana")
+
+	fallbackHideTitle("Elucidator Combo", category == "Elucidator")
+	fallbackHideTitle("Elucidator Mode", category == "Elucidator")
+
+	fallbackHideTitle("Magma Sword Combo", category == "Magma Sword")
+	fallbackHideTitle("Magma Sword Mode", category == "Magma Sword")
+
+	local showHold = (category == "Katana" or category == "Elucidator")
+	fallbackHideTitle("Auto Release (Hold Skills)", showHold)
+	fallbackHideTitle("Release Delay", showHold)
 
 	skillIndex = 1
 end
 
 CombatTab:CreateDropdown({
 	Name = "Equipment Category",
-	Options = { "Cursed", "Katana" },
+	Options = { "Cursed", "Katana", "Elucidator", "Magma Sword" },
 	CurrentOption = { Config.Category },
 	Flag = "EquipmentCategoryDropdown",
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen == "Cursed" or chosen == "Katana" then
+		if groups[chosen] then
 			Config.Category = chosen
 			task.defer(function()
 				applyCategoryVisibility(chosen)
@@ -756,42 +917,67 @@ CombatTab:CreateDropdown({
 	end,
 })
 
-table.insert(cursedElements, CombatTab:CreateSection("Cursed Combo"))
-table.insert(cursedElements, CombatTab:CreateDropdown({
+-- Cursed Group
+table.insert(groups.Cursed, CombatTab:CreateSection("Cursed Combo"))
+table.insert(groups.Cursed, CombatTab:CreateDropdown({
 	Name = "Cursed Mode",
 	Options = { "Auto 1/2/3", "CursedPunch1", "CursedPunch2", "CursedPunch3" },
 	CurrentOption = { Config.CursedCombo },
 	Flag = "CursedModeDropdown",
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then
-			Config.CursedCombo = chosen
-			skillIndex = 1
-		end
+		if chosen then Config.CursedCombo = chosen; skillIndex = 1 end
 	end,
 }))
 
-table.insert(katanaElements, CombatTab:CreateSection("Katana Combo"))
-table.insert(katanaElements, CombatTab:CreateDropdown({
+-- Katana Group
+table.insert(groups.Katana, CombatTab:CreateSection("Katana Combo"))
+table.insert(groups.Katana, CombatTab:CreateDropdown({
 	Name = "Katana Mode",
 	Options = { "Auto All", "Dual Slash", "Blade Wave", "Blade Mastery" },
 	CurrentOption = { Config.KatanaCombo },
 	Flag = "KatanaModeDropdown",
 	Callback = function(opt)
 		local chosen = type(opt) == "table" and opt[1] or opt
-		if chosen then
-			Config.KatanaCombo = chosen
-			skillIndex = 1
-		end
+		if chosen then Config.KatanaCombo = chosen; skillIndex = 1 end
 	end,
 }))
-table.insert(katanaElements, CombatTab:CreateToggle({
+
+-- Elucidator Group
+table.insert(groups.Elucidator, CombatTab:CreateSection("Elucidator Combo"))
+table.insert(groups.Elucidator, CombatTab:CreateDropdown({
+	Name = "Elucidator Mode",
+	Options = { "Auto All", "KiritoSlash1", "KiritoSlash2", "Duality Dash", "Repulsion Glitch" },
+	CurrentOption = { Config.ElucidatorCombo },
+	Flag = "ElucidatorModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.ElucidatorCombo = chosen; skillIndex = 1 end
+	end,
+}))
+
+-- Magma Sword Group
+table.insert(groups["Magma Sword"], CombatTab:CreateSection("Magma Sword Combo"))
+table.insert(groups["Magma Sword"], CombatTab:CreateDropdown({
+	Name = "Magma Sword Mode",
+	Options = { "Auto All", "MagmaSlash1", "MagmaSlash2", "MagmaSlash3", "Igneous Star", "Lava Fissure", "Vulcanic Stones" },
+	CurrentOption = { Config.MagmaCombo },
+	Flag = "MagmaModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.MagmaCombo = chosen; skillIndex = 1 end
+	end,
+}))
+
+-- Shared Hold/Release & Timing
+CombatTab:CreateSection("Timing")
+CombatTab:CreateToggle({
 	Name = "Auto Release (Hold Skills)",
 	CurrentValue = Config.AutoRelease,
 	Flag = "AutoReleaseToggle",
 	Callback = function(v) Config.AutoRelease = v end,
-}))
-table.insert(katanaElements, CombatTab:CreateSlider({
+})
+CombatTab:CreateSlider({
 	Name = "Release Delay",
 	Range = { 0.02, 0.40 },
 	Increment = 0.01,
@@ -799,9 +985,7 @@ table.insert(katanaElements, CombatTab:CreateSlider({
 	CurrentValue = Config.ReleaseDelay,
 	Flag = "ReleaseDelaySlider",
 	Callback = function(v) Config.ReleaseDelay = v end,
-}))
-
-CombatTab:CreateSection("Timing")
+})
 CombatTab:CreateSlider({
 	Name = "Combo Interval (0 = Max)",
 	Range = { 0, 0.30 },
@@ -833,20 +1017,14 @@ FarmTab:CreateToggle({
 	Name = "Auto Farm",
 	CurrentValue = false,
 	Flag = "AutoFarmToggle",
-	Callback = function(v)
-		Config.AutoFarm = v
-	end,
+	Callback = function(v) Config.AutoFarm = v end,
 })
-
 FarmTab:CreateToggle({
 	Name = "Auto Fast Attack While Farming",
 	CurrentValue = Config.AutoEnableFastAttack,
 	Flag = "AutoFastAttackFarmToggle",
-	Callback = function(v)
-		Config.AutoEnableFastAttack = v
-	end,
+	Callback = function(v) Config.AutoEnableFastAttack = v end,
 })
-
 FarmTab:CreateDropdown({
 	Name = "Target Mob / Boss",
 	Options = MOB_OPTIONS,
@@ -857,7 +1035,6 @@ FarmTab:CreateDropdown({
 		if chosen then Config.FarmTarget = chosen end
 	end,
 })
-
 FarmTab:CreateDropdown({
 	Name = "Move Mode",
 	Options = { "Tween", "Teleport" },
@@ -868,7 +1045,6 @@ FarmTab:CreateDropdown({
 		if chosen then Config.FarmMoveMode = chosen end
 	end,
 })
-
 FarmTab:CreateDropdown({
 	Name = "Farm Position",
 	Options = { "Behind", "Above", "Under", "Orbit" },
@@ -881,7 +1057,6 @@ FarmTab:CreateDropdown({
 })
 
 FarmTab:CreateSection("Position Settings (1 - 20)")
-
 FarmTab:CreateSlider({
 	Name = "Distance (Studs)",
 	Range = { 1, 20 },
@@ -891,7 +1066,6 @@ FarmTab:CreateSlider({
 	Flag = "FarmDistanceSlider",
 	Callback = function(v) Config.FarmDistance = v end,
 })
-
 FarmTab:CreateSlider({
 	Name = "Height (Studs)",
 	Range = { 1, 20 },
@@ -901,7 +1075,6 @@ FarmTab:CreateSlider({
 	Flag = "FarmHeightSlider",
 	Callback = function(v) Config.FarmHeight = v end,
 })
-
 FarmTab:CreateSlider({
 	Name = "Orbit Speed",
 	Range = { 1, 20 },
@@ -928,7 +1101,6 @@ FishTab:CreateToggle({
 		end
 	end,
 })
-
 FishTab:CreateSlider({
 	Name = "Fish Trigger Delay",
 	Range = { 0.05, 1.50 },
@@ -938,14 +1110,12 @@ FishTab:CreateSlider({
 	Flag = "FishDelaySlider",
 	Callback = function(v) Config.FishDelay = v end,
 })
-
 FishTab:CreateToggle({
 	Name = "Auto Move To Fish Pond",
 	CurrentValue = false,
 	Flag = "FishMoveToPondToggle",
 	Callback = function(v) Config.FishMoveToPond = v end,
 })
-
 FishTab:CreateDropdown({
 	Name = "Pond Move Mode",
 	Options = { "Teleport", "Tween" },
@@ -958,7 +1128,6 @@ FishTab:CreateDropdown({
 })
 
 FishTab:CreateSection("Merchant")
-
 FishTab:CreateButton({
 	Name = "Sell All Fish",
 	Callback = function()
@@ -970,14 +1139,12 @@ FishTab:CreateButton({
 		})
 	end,
 })
-
 FishTab:CreateToggle({
 	Name = "Auto Sell All Fish",
 	CurrentValue = false,
 	Flag = "AutoSellFishToggle",
 	Callback = function(v) Config.AutoSellFish = v end,
 })
-
 FishTab:CreateSlider({
 	Name = "Auto Sell Interval",
 	Range = { 5, 120 },
@@ -988,7 +1155,68 @@ FishTab:CreateSlider({
 	Callback = function(v) Config.AutoSellInterval = v end,
 })
 
--- Tab 4: Player
+-- Tab 4: Teleport
+local TeleportTab = Window:CreateTab("Teleport", 4483362458)
+TeleportTab:CreateSection("Teleport Mode")
+
+TeleportTab:CreateDropdown({
+	Name = "Teleport Mode",
+	Options = { "Teleport", "Tween" },
+	CurrentOption = { Config.TeleportMode },
+	Flag = "TeleportModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.TeleportMode = chosen end
+	end,
+})
+
+TeleportTab:CreateSection("Islands / Portals")
+TeleportTab:CreateDropdown({
+	Name = "Select Island",
+	Options = ISLAND_OPTIONS,
+	CurrentOption = { Config.SelectedIsland },
+	Flag = "IslandDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.SelectedIsland = chosen end
+	end,
+})
+TeleportTab:CreateButton({
+	Name = "Teleport To Island",
+	Callback = function()
+		local ok = teleportToIsland(Config.SelectedIsland)
+		Rayfield:Notify({
+			Title = "RedroseHub",
+			Content = ok and ("Teleporting to " .. Config.SelectedIsland) or "Island portal not found.",
+			Duration = 2.5,
+		})
+	end,
+})
+
+TeleportTab:CreateSection("NPCs & Interactables")
+TeleportTab:CreateDropdown({
+	Name = "Select NPC / Merchant",
+	Options = NPC_OPTIONS,
+	CurrentOption = { Config.SelectedNPC },
+	Flag = "NPCDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.SelectedNPC = chosen end
+	end,
+})
+TeleportTab:CreateButton({
+	Name = "Teleport To NPC",
+	Callback = function()
+		local ok = teleportToNPC(Config.SelectedNPC)
+		Rayfield:Notify({
+			Title = "RedroseHub",
+			Content = ok and ("Teleporting to " .. Config.SelectedNPC) or "NPC not found.",
+			Duration = 2.5,
+		})
+	end,
+})
+
+-- Tab 5: Player
 local PlayerTab = Window:CreateTab("Player", 4483362458)
 PlayerTab:CreateSection("Movement")
 
@@ -1001,7 +1229,6 @@ PlayerTab:CreateToggle({
 		applyCharacterStats()
 	end,
 })
-
 PlayerTab:CreateSlider({
 	Name = "WalkSpeed",
 	Range = { 1, 200 },
@@ -1011,7 +1238,6 @@ PlayerTab:CreateSlider({
 	Flag = "WalkSpeedSlider",
 	Callback = function(v) Config.WalkSpeedValue = v end,
 })
-
 PlayerTab:CreateToggle({
 	Name = "JumpPower Override",
 	CurrentValue = false,
@@ -1021,7 +1247,6 @@ PlayerTab:CreateToggle({
 		applyCharacterStats()
 	end,
 })
-
 PlayerTab:CreateSlider({
 	Name = "JumpPower",
 	Range = { 1, 200 },
@@ -1031,7 +1256,6 @@ PlayerTab:CreateSlider({
 	Flag = "JumpPowerSlider",
 	Callback = function(v) Config.JumpPowerValue = v end,
 })
-
 PlayerTab:CreateToggle({
 	Name = "Noclip",
 	CurrentValue = false,
@@ -1043,7 +1267,6 @@ PlayerTab:CreateToggle({
 })
 
 PlayerTab:CreateSection("Performance & Utility")
-
 PlayerTab:CreateToggle({
 	Name = "AntiLag",
 	CurrentValue = false,
@@ -1053,7 +1276,6 @@ PlayerTab:CreateToggle({
 		if v then applyAntiLag() end
 	end,
 })
-
 PlayerTab:CreateToggle({
 	Name = "FPS Boost",
 	CurrentValue = false,
@@ -1063,17 +1285,12 @@ PlayerTab:CreateToggle({
 		if v then applyFPSBoost() end
 	end,
 })
-
 PlayerTab:CreateToggle({
 	Name = "Instant ProximityPrompt",
 	CurrentValue = false,
 	Flag = "InstantPromptToggle",
 	Callback = function(v)
 		Config.InstantProximityPrompt = v
-		if v then
-			enableInstantPrompts()
-		else
-			restorePrompts()
-		end
+		if v then enableInstantPrompts() else restorePrompts() end
 	end,
 })
