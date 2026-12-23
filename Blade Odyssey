@@ -1,0 +1,1079 @@
+-- RedroseHub | Combat + AutoFarm + Auto Fish + Player (Rayfield UI)
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+local function safeLoadRayfield()
+	local ok, src = pcall(function()
+		return game:HttpGet("https://sirius.menu/rayfield")
+	end)
+	if not ok or type(src) ~= "string" then
+		return nil
+	end
+	local fn = loadstring(src)
+	if type(fn) ~= "function" then
+		return nil
+	end
+	local loadedOk, lib = pcall(fn)
+	return loadedOk and lib or nil
+end
+
+local Rayfield = safeLoadRayfield()
+if not Rayfield then
+	warn("[RedroseHub] Failed to load Rayfield UI.")
+	return
+end
+
+local EventsFolder = ReplicatedStorage:FindFirstChild("Events")
+local Remotes = EventsFolder and EventsFolder:FindFirstChild("Remotes")
+local RequestSkillUse = Remotes and Remotes:FindFirstChild("RequestSkillUse")
+local RequestSkillRelease = Remotes and Remotes:FindFirstChild("RequestSkillRelease")
+local MerchantRemotes = Remotes and Remotes:FindFirstChild("Merchant")
+local SellAllFishRemote = MerchantRemotes and MerchantRemotes:FindFirstChild("SellAllFish")
+
+local Config = {
+	-- Fast Attack
+	FastAttack = false,
+	Category = "Cursed", -- "Cursed" or "Katana"
+	CursedCombo = "Auto 1/2/3",
+	KatanaCombo = "Auto All",
+	AutoRelease = true,
+	ReleaseDelay = 0.08,
+	ComboInterval = 0.0,
+	BurstCount = 2,
+
+	-- AutoFarm
+	AutoFarm = false,
+	FarmTarget = "All (Nearest)",
+	FarmMoveMode = "Tween", -- "Tween" or "Teleport"
+	FarmPosition = "Behind", -- "Behind", "Above", "Under", "Orbit"
+	FarmDistance = 6,
+	FarmHeight = 2,
+	FarmOrbitSpeed = 8,
+	FarmTweenSpeed = 90,
+	AutoEnableFastAttack = true,
+
+	-- Auto Fish
+	AutoFish = false,
+	FishDelay = 0.25,
+	FishMoveToPond = false,
+	FishMoveMode = "Teleport", -- "Teleport" or "Tween"
+	AutoSellFish = false,
+	AutoSellInterval = 15,
+
+	-- Player
+	LoopWalkSpeed = false,
+	WalkSpeedValue = 16,
+	JumpPowerEnabled = false,
+	JumpPowerValue = 50,
+	Noclip = false,
+	AntiLag = false,
+	FPSBoost = false,
+	InstantProximityPrompt = false,
+}
+
+local CURSED_SKILLS = { "CursedPunch1", "CursedPunch2", "CursedPunch3" }
+local KATANA_SKILLS = { "Dual Slash", "Blade Wave", "Blade Mastery" }
+local HOLD_SKILLS = {
+	["Blade Wave"] = true,
+	["Blade Mastery"] = true,
+}
+
+local MOB_OPTIONS = {
+	"All (Nearest)",
+	"Bosses Only",
+	"Bandit",
+	"Bandit Chief",
+	"Berserker Armor",
+	"Colossal Titan",
+	"Magma Demon",
+	"Pirate Captain",
+	"Rize",
+	"Starscourge Demigod",
+	"Thunder God",
+	"Training Dummy",
+}
+
+local connections = {}
+local savedNoclip = {}
+local savedPrompts = {}
+local antiLagApplied = false
+local fpsBoostApplied = false
+local activeTween = nil
+local fishTween = nil
+local orbitAngle = 0
+local origWalkSpeed = nil
+local origJumpPower = nil
+local origUseJumpPower = nil
+
+local function connect(conn)
+	if conn then
+		table.insert(connections, conn)
+	end
+	return conn
+end
+
+local function getChar()
+	return LocalPlayer.Character
+end
+
+local function getHum()
+	local c = getChar()
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function getHRP()
+	local c = getChar()
+	if not c then return nil end
+	return c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart
+end
+
+local function isSkillUnlocked(name)
+	local available = LocalPlayer:FindFirstChild("AvailableSkills")
+	if not available then
+		return true
+	end
+	return available:FindFirstChild(name) ~= nil
+end
+
+local function getActiveSkillPool()
+	if Config.Category == "Katana" then
+		if Config.KatanaCombo ~= "Auto All" then
+			return { Config.KatanaCombo }
+		end
+		return KATANA_SKILLS
+	end
+
+	if Config.CursedCombo ~= "Auto 1/2/3" then
+		return { Config.CursedCombo }
+	end
+
+	local pool = {}
+	for _, name in ipairs(CURSED_SKILLS) do
+		if isSkillUnlocked(name) then
+			table.insert(pool, name)
+		end
+	end
+	return #pool > 0 and pool or CURSED_SKILLS
+end
+
+local function fireSkill(skillName)
+	if not RequestSkillUse then return end
+	if HOLD_SKILLS[skillName] then
+		pcall(function()
+			RequestSkillUse:FireServer(skillName, true)
+		end)
+		if Config.AutoRelease and RequestSkillRelease then
+			local relDelay = math.max(0.01, Config.ReleaseDelay)
+			task.delay(relDelay, function()
+				pcall(function()
+					RequestSkillRelease:FireServer(skillName)
+				end)
+			end)
+		end
+	else
+		pcall(function()
+			RequestSkillUse:FireServer(skillName)
+		end)
+	end
+end
+
+-- ======================================================================
+-- Mob / Boss Helpers
+-- ======================================================================
+local function getMobRoot(model)
+	if not model or not model.Parent then return nil end
+	return model:FindFirstChild("HumanoidRootPart")
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChild("UpperTorso")
+		or model.PrimaryPart
+end
+
+local function isMobAlive(model)
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health <= 0 then
+		return false
+	end
+	return getMobRoot(model) ~= nil
+end
+
+local function isBossModel(model)
+	if model:FindFirstChild("IsBoss") ~= nil then
+		return true
+	end
+	local bossesFolder = Workspace:FindFirstChild("Bosses")
+	return bossesFolder ~= nil and model:IsDescendantOf(bossesFolder)
+end
+
+local function matchesFarmFilter(model)
+	local filter = Config.FarmTarget
+	if filter == "All (Nearest)" then
+		return true
+	elseif filter == "Bosses Only" then
+		return isBossModel(model)
+	else
+		return model.Name == filter
+	end
+end
+
+local function findNearestMob()
+	local myRoot = getHRP()
+	if not myRoot then return nil end
+
+	local folderOrder = { "Mobs", "Bosses", "ClientMobs" }
+	local bestModel, bestRoot, bestDist = nil, nil, math.huge
+	local seen = {}
+
+	for _, name in ipairs(folderOrder) do
+		local folder = Workspace:FindFirstChild(name)
+		if folder then
+			for _, obj in ipairs(folder:GetChildren()) do
+				if obj:IsA("Model") and not seen[obj] and matchesFarmFilter(obj) and isMobAlive(obj) then
+					local root = getMobRoot(obj)
+					if root then
+						local dist = (root.Position - myRoot.Position).Magnitude
+						if dist < bestDist then
+							seen[obj] = true
+							bestDist = dist
+							bestModel = obj
+							bestRoot = root
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestModel, bestRoot
+end
+
+local function safeAntiVoidY(y)
+	local voidY = Workspace.FallenPartsDestroyHeight
+	if typeof(voidY) == "number" and voidY > -50000 then
+		local minSafe = voidY + 12
+		if y < minSafe then
+			return minSafe
+		end
+	end
+	return y
+end
+
+local function computeFarmCFrame(targetRoot, dt)
+	local targetCF = targetRoot.CFrame
+	local pos = targetCF.Position
+	local dist = math.clamp(Config.FarmDistance, 1, 20)
+	local height = math.clamp(Config.FarmHeight, 1, 20)
+	local mode = Config.FarmPosition
+
+	if mode == "Behind" then
+		local desired = pos - (targetCF.LookVector * dist) + Vector3.new(0, height * 0.25, 0)
+		return CFrame.lookAt(desired, pos)
+	elseif mode == "Above" then
+		local desired = pos + Vector3.new(0, height, 0)
+		return CFrame.lookAt(desired, pos)
+	elseif mode == "Under" then
+		local desiredY = safeAntiVoidY(pos.Y - height)
+		local desired = Vector3.new(pos.X, desiredY, pos.Z)
+		return CFrame.lookAt(desired, pos)
+	elseif mode == "Orbit" then
+		local speed = math.clamp(Config.FarmOrbitSpeed, 1, 20)
+		orbitAngle += dt * (speed * 0.55)
+		local offset = Vector3.new(math.cos(orbitAngle) * dist, height * 0.35, math.sin(orbitAngle) * dist)
+		local desired = pos + offset
+		return CFrame.lookAt(desired, pos)
+	end
+
+	return CFrame.lookAt(pos - (targetCF.LookVector * dist), pos)
+end
+
+-- ======================================================================
+-- Auto Fish & Merchant Helpers
+-- ======================================================================
+local function getFishPond()
+	local env = Workspace:FindFirstChild("Environment")
+	local village = env and env:FindFirstChild("Floating Village")
+	return village and village:FindFirstChild("Fish Pond")
+end
+
+local function getFishPondCFrame()
+	local pond = getFishPond()
+	if not pond then return nil end
+
+	if pond:IsA("BasePart") then
+		return pond.CFrame + Vector3.new(0, pond.Size.Y * 0.5 + 3, 0)
+	end
+	if pond:IsA("Model") then
+		local pivot = pond:GetPivot()
+		return pivot + Vector3.new(0, 4, 0)
+	end
+	for _, desc in ipairs(pond:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			return desc.CFrame + Vector3.new(0, 4, 0)
+		end
+	end
+	return nil
+end
+
+local function collectFishPrompts()
+	local prompts = {}
+	local pond = getFishPond()
+	if pond then
+		for _, desc in ipairs(pond:GetDescendants()) do
+			if desc:IsA("ProximityPrompt") and desc.Enabled then
+				table.insert(prompts, desc)
+			end
+		end
+	end
+
+	if #prompts == 0 then
+		for _, desc in ipairs(Workspace:GetDescendants()) do
+			if desc:IsA("ProximityPrompt") and desc.Enabled then
+				local parentName = desc.Parent and desc.Parent.Name:lower() or ""
+				local actionText = (desc.ActionText or ""):lower()
+				local objText = (desc.ObjectText or ""):lower()
+				if parentName:find("fish") or actionText:find("fish") or objText:find("fish") then
+					table.insert(prompts, desc)
+				end
+			end
+		end
+	end
+
+	return prompts
+end
+
+local function triggerSellAllFish()
+	if not SellAllFishRemote then
+		warn("[RedroseHub] SellAllFish remote not found.")
+		return false
+	end
+
+	local ok, err = pcall(function()
+		if SellAllFishRemote:IsA("RemoteFunction") then
+			SellAllFishRemote:InvokeServer()
+		elseif SellAllFishRemote:IsA("RemoteEvent") then
+			SellAllFishRemote:FireServer()
+		end
+	end)
+
+	if not ok then
+		warn("[RedroseHub] Failed to sell all fish:", err)
+		return false
+	end
+	return true
+end
+
+-- ======================================================================
+-- Player Helpers
+-- ======================================================================
+local function applyCharacterStats()
+	local hum = getHum()
+	if not hum or hum.Health <= 0 then return end
+
+	if origWalkSpeed == nil then
+		origWalkSpeed = hum.WalkSpeed
+	end
+	if origJumpPower == nil then
+		origJumpPower = hum.JumpPower
+		origUseJumpPower = hum.UseJumpPower
+	end
+
+	if Config.LoopWalkSpeed then
+		local targetWS = math.clamp(Config.WalkSpeedValue, 1, 200)
+		if hum.WalkSpeed ~= targetWS then
+			hum.WalkSpeed = targetWS
+		end
+	elseif origWalkSpeed and hum.WalkSpeed ~= origWalkSpeed then
+		hum.WalkSpeed = origWalkSpeed
+	end
+
+	if Config.JumpPowerEnabled then
+		hum.UseJumpPower = true
+		local targetJP = math.clamp(Config.JumpPowerValue, 1, 200)
+		if hum.JumpPower ~= targetJP then
+			hum.JumpPower = targetJP
+		end
+	elseif origJumpPower and hum.JumpPower ~= origJumpPower then
+		hum.JumpPower = origJumpPower
+	end
+end
+
+local function applyNoclip()
+	local char = getChar()
+	if not char then return end
+
+	if Config.Noclip or Config.AutoFarm then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if savedNoclip[part] == nil then
+					savedNoclip[part] = part.CanCollide
+				end
+				if part.CanCollide then
+					part.CanCollide = false
+				end
+			end
+		end
+	elseif next(savedNoclip) ~= nil then
+		for part, origVal in pairs(savedNoclip) do
+			if part and part.Parent then
+				pcall(function() part.CanCollide = origVal end)
+			end
+		end
+		table.clear(savedNoclip)
+	end
+end
+
+local function applyAntiLag()
+	if not Config.AntiLag or antiLagApplied then return end
+	antiLagApplied = true
+
+	pcall(function()
+		Lighting.GlobalShadows = false
+		Lighting.FogEnd = 1e9
+		for _, v in ipairs(Lighting:GetChildren()) do
+			if v:IsA("PostEffect") or v:IsA("Atmosphere") then
+				v.Enabled = false
+			end
+		end
+	end)
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+			pcall(function() obj.Enabled = false end)
+		elseif obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+			pcall(function() obj.Enabled = false end)
+		end
+	end
+end
+
+local function applyFPSBoost()
+	if not Config.FPSBoost or fpsBoostApplied then return end
+	fpsBoostApplied = true
+
+	applyAntiLag()
+	pcall(function()
+		settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+	end)
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			pcall(function()
+				obj.Material = Enum.Material.SmoothPlastic
+				obj.Reflectance = 0
+				obj.CastShadow = false
+			end)
+		elseif obj:IsA("Decal") or obj:IsA("Texture") then
+			pcall(function() obj.Transparency = 1 end)
+		end
+	end
+end
+
+local function applyInstantPrompt(prompt)
+	if not prompt or not prompt:IsA("ProximityPrompt") then return end
+	if savedPrompts[prompt] == nil then
+		savedPrompts[prompt] = prompt.HoldDuration
+	end
+	prompt.HoldDuration = 0
+end
+
+local function enableInstantPrompts()
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") then
+			applyInstantPrompt(desc)
+		end
+	end
+	connect(Workspace.DescendantAdded:Connect(function(desc)
+		if Config.InstantProximityPrompt and desc:IsA("ProximityPrompt") then
+			applyInstantPrompt(desc)
+		end
+	end))
+	connect(ProximityPromptService.PromptShown:Connect(function(prompt)
+		if Config.InstantProximityPrompt then
+			applyInstantPrompt(prompt)
+		end
+	end))
+end
+
+local function restorePrompts()
+	for prompt, origDur in pairs(savedPrompts) do
+		if prompt and prompt.Parent then
+			pcall(function() prompt.HoldDuration = origDur end)
+		end
+	end
+	table.clear(savedPrompts)
+end
+
+-- ======================================================================
+-- Loops
+-- ======================================================================
+local skillIndex = 1
+local skillAcc = 0
+local skillBusy = false
+
+connect(RunService.Heartbeat:Connect(function(dt)
+	local shouldAttack = Config.FastAttack or (Config.AutoFarm and Config.AutoEnableFastAttack)
+	if not shouldAttack then
+		skillIndex = 1
+		skillAcc = 0
+		return
+	end
+
+	skillAcc += dt
+	if skillAcc < math.max(0, Config.ComboInterval) then
+		return
+	end
+	skillAcc = 0
+
+	if skillBusy then return end
+	skillBusy = true
+
+	local pool = getActiveSkillPool()
+	local burst = math.clamp(math.floor(Config.BurstCount), 1, 8)
+	for _ = 1, burst do
+		if skillIndex > #pool then
+			skillIndex = 1
+		end
+		local skillName = pool[skillIndex]
+		skillIndex += 1
+		fireSkill(skillName)
+	end
+
+	skillBusy = false
+end))
+
+connect(RunService.Heartbeat:Connect(function(dt)
+	applyCharacterStats()
+	applyNoclip()
+
+	if not Config.AutoFarm then
+		if activeTween then
+			activeTween:Cancel()
+			activeTween = nil
+		end
+		return
+	end
+
+	local hrp = getHRP()
+	if not hrp then return end
+
+	local _, targetRoot = findNearestMob()
+	if not targetRoot then return end
+
+	local goalCF = computeFarmCFrame(targetRoot, dt)
+	local dist = (goalCF.Position - hrp.Position).Magnitude
+
+	if Config.FarmMoveMode == "Teleport" or Config.FarmPosition == "Orbit" or dist < 2 then
+		if activeTween then
+			activeTween:Cancel()
+			activeTween = nil
+		end
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = goalCF
+	else
+		if not activeTween or activeTween.PlaybackState ~= Enum.PlaybackState.Playing then
+			local duration = math.clamp(dist / math.max(25, Config.FarmTweenSpeed), 0.04, 0.65)
+			local info = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+			activeTween = TweenService:Create(hrp, info, { CFrame = goalCF })
+			activeTween:Play()
+		end
+	end
+end))
+
+-- Auto Fish loop
+task.spawn(function()
+	while true do
+		if Config.AutoFish then
+			if Config.FishMoveToPond then
+				local hrp = getHRP()
+				local pondCF = getFishPondCFrame()
+				if hrp and pondCF then
+					local dist = (pondCF.Position - hrp.Position).Magnitude
+					if dist > 4 then
+						if Config.FishMoveMode == "Teleport" then
+							hrp.AssemblyLinearVelocity = Vector3.zero
+							hrp.CFrame = pondCF
+						elseif not fishTween or fishTween.PlaybackState ~= Enum.PlaybackState.Playing then
+							local duration = math.clamp(dist / 85, 0.08, 1.2)
+							fishTween = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = pondCF })
+							fishTween:Play()
+						end
+					end
+				end
+			end
+
+			local prompts = collectFishPrompts()
+			for _, prompt in ipairs(prompts) do
+				if not Config.AutoFish then break end
+				if prompt and prompt.Parent and prompt.Enabled then
+					prompt.HoldDuration = 0
+					pcall(function()
+						fireproximityprompt(prompt)
+					end)
+				end
+			end
+
+			task.wait(math.max(0.05, Config.FishDelay))
+		else
+			if fishTween then
+				fishTween:Cancel()
+				fishTween = nil
+			end
+			task.wait(0.2)
+		end
+	end
+end)
+
+-- Auto Sell All Fish loop
+task.spawn(function()
+	while true do
+		if Config.AutoSellFish then
+			triggerSellAllFish()
+			task.wait(math.max(2, Config.AutoSellInterval))
+		else
+			task.wait(0.5)
+		end
+	end
+end)
+
+connect(LocalPlayer.CharacterAdded:Connect(function()
+	origWalkSpeed = nil
+	origJumpPower = nil
+	origUseJumpPower = nil
+	table.clear(savedNoclip)
+	if activeTween then
+		activeTween:Cancel()
+		activeTween = nil
+	end
+	if fishTween then
+		fishTween:Cancel()
+		fishTween = nil
+	end
+end))
+
+-- ======================================================================
+-- Rayfield UI
+-- ======================================================================
+local Window = Rayfield:CreateWindow({
+	Name = "RedroseHub",
+	LoadingTitle = "RedroseHub",
+	LoadingSubtitle = "Combat, AutoFarm, Auto Fish & Player",
+	ConfigurationSaving = { Enabled = false },
+})
+
+-- Tab 1: Combat
+local CombatTab = Window:CreateTab("Combat", 4483362458)
+
+CombatTab:CreateToggle({
+	Name = "Fast Attack (No-Delay)",
+	CurrentValue = false,
+	Flag = "FastAttackToggle",
+	Callback = function(v)
+		Config.FastAttack = v
+		skillIndex = 1
+		skillAcc = 0
+	end,
+})
+
+local cursedElements = {}
+local katanaElements = {}
+
+local function findElementGui(element)
+	if typeof(element) == "Instance" then
+		return element
+	end
+	if type(element) == "table" then
+		for _, key in ipairs({ "Frame", "Holder", "Instance", "Object", "Root", "Button" }) do
+			local v = element[key]
+			if typeof(v) == "Instance" then
+				return v
+			end
+		end
+	end
+	return nil
+end
+
+local function setElementsVisible(list, visible)
+	for _, el in ipairs(list) do
+		local gui = findElementGui(el)
+		if gui and gui:IsA("GuiObject") then
+			gui.Visible = visible
+		end
+	end
+end
+
+local function fallbackHideByTitle(titleText, visible)
+	local roots = { CoreGui, LocalPlayer:FindFirstChildOfClass("PlayerGui") }
+	for _, root in ipairs(roots) do
+		if root then
+			for _, desc in ipairs(root:GetDescendants()) do
+				if desc:IsA("TextLabel") and desc.Text == titleText then
+					local row = desc:FindFirstAncestorOfClass("Frame")
+					if row and row.Parent and row.Parent:IsA("ScrollingFrame") then
+						row.Visible = visible
+					elseif row and row.Parent and row.Parent.Name:lower():find("section") then
+						row.Parent.Visible = visible
+					end
+				end
+			end
+		end
+	end
+end
+
+local function applyCategoryVisibility(category)
+	local isKatana = (category == "Katana")
+	setElementsVisible(cursedElements, not isKatana)
+	setElementsVisible(katanaElements, isKatana)
+
+	fallbackHideByTitle("Cursed Combo", not isKatana)
+	fallbackHideByTitle("Cursed Mode", not isKatana)
+	fallbackHideByTitle("Katana Combo", isKatana)
+	fallbackHideByTitle("Katana Mode", isKatana)
+	fallbackHideByTitle("Auto Release (Hold Skills)", isKatana)
+	fallbackHideByTitle("Release Delay", isKatana)
+
+	skillIndex = 1
+end
+
+CombatTab:CreateDropdown({
+	Name = "Equipment Category",
+	Options = { "Cursed", "Katana" },
+	CurrentOption = { Config.Category },
+	Flag = "EquipmentCategoryDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen == "Cursed" or chosen == "Katana" then
+			Config.Category = chosen
+			task.defer(function()
+				applyCategoryVisibility(chosen)
+			end)
+		end
+	end,
+})
+
+table.insert(cursedElements, CombatTab:CreateSection("Cursed Combo"))
+table.insert(cursedElements, CombatTab:CreateDropdown({
+	Name = "Cursed Mode",
+	Options = { "Auto 1/2/3", "CursedPunch1", "CursedPunch2", "CursedPunch3" },
+	CurrentOption = { Config.CursedCombo },
+	Flag = "CursedModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then
+			Config.CursedCombo = chosen
+			skillIndex = 1
+		end
+	end,
+}))
+
+table.insert(katanaElements, CombatTab:CreateSection("Katana Combo"))
+table.insert(katanaElements, CombatTab:CreateDropdown({
+	Name = "Katana Mode",
+	Options = { "Auto All", "Dual Slash", "Blade Wave", "Blade Mastery" },
+	CurrentOption = { Config.KatanaCombo },
+	Flag = "KatanaModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then
+			Config.KatanaCombo = chosen
+			skillIndex = 1
+		end
+	end,
+}))
+table.insert(katanaElements, CombatTab:CreateToggle({
+	Name = "Auto Release (Hold Skills)",
+	CurrentValue = Config.AutoRelease,
+	Flag = "AutoReleaseToggle",
+	Callback = function(v) Config.AutoRelease = v end,
+}))
+table.insert(katanaElements, CombatTab:CreateSlider({
+	Name = "Release Delay",
+	Range = { 0.02, 0.40 },
+	Increment = 0.01,
+	Suffix = "s",
+	CurrentValue = Config.ReleaseDelay,
+	Flag = "ReleaseDelaySlider",
+	Callback = function(v) Config.ReleaseDelay = v end,
+}))
+
+CombatTab:CreateSection("Timing")
+CombatTab:CreateSlider({
+	Name = "Combo Interval (0 = Max)",
+	Range = { 0, 0.30 },
+	Increment = 0.01,
+	Suffix = "s",
+	CurrentValue = Config.ComboInterval,
+	Flag = "ComboIntervalSlider",
+	Callback = function(v) Config.ComboInterval = v end,
+})
+CombatTab:CreateSlider({
+	Name = "Burst Per Tick",
+	Range = { 1, 8 },
+	Increment = 1,
+	Suffix = "x",
+	CurrentValue = Config.BurstCount,
+	Flag = "BurstCountSlider",
+	Callback = function(v) Config.BurstCount = v end,
+})
+
+task.defer(function()
+	applyCategoryVisibility(Config.Category)
+end)
+
+-- Tab 2: AutoFarm
+local FarmTab = Window:CreateTab("AutoFarm", 4483362458)
+FarmTab:CreateSection("Target & Movement")
+
+FarmTab:CreateToggle({
+	Name = "Auto Farm",
+	CurrentValue = false,
+	Flag = "AutoFarmToggle",
+	Callback = function(v)
+		Config.AutoFarm = v
+	end,
+})
+
+FarmTab:CreateToggle({
+	Name = "Auto Fast Attack While Farming",
+	CurrentValue = Config.AutoEnableFastAttack,
+	Flag = "AutoFastAttackFarmToggle",
+	Callback = function(v)
+		Config.AutoEnableFastAttack = v
+	end,
+})
+
+FarmTab:CreateDropdown({
+	Name = "Target Mob / Boss",
+	Options = MOB_OPTIONS,
+	CurrentOption = { Config.FarmTarget },
+	Flag = "FarmTargetDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.FarmTarget = chosen end
+	end,
+})
+
+FarmTab:CreateDropdown({
+	Name = "Move Mode",
+	Options = { "Tween", "Teleport" },
+	CurrentOption = { Config.FarmMoveMode },
+	Flag = "FarmMoveModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.FarmMoveMode = chosen end
+	end,
+})
+
+FarmTab:CreateDropdown({
+	Name = "Farm Position",
+	Options = { "Behind", "Above", "Under", "Orbit" },
+	CurrentOption = { Config.FarmPosition },
+	Flag = "FarmPositionDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.FarmPosition = chosen end
+	end,
+})
+
+FarmTab:CreateSection("Position Settings (1 - 20)")
+
+FarmTab:CreateSlider({
+	Name = "Distance (Studs)",
+	Range = { 1, 20 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = Config.FarmDistance,
+	Flag = "FarmDistanceSlider",
+	Callback = function(v) Config.FarmDistance = v end,
+})
+
+FarmTab:CreateSlider({
+	Name = "Height (Studs)",
+	Range = { 1, 20 },
+	Increment = 1,
+	Suffix = " studs",
+	CurrentValue = Config.FarmHeight,
+	Flag = "FarmHeightSlider",
+	Callback = function(v) Config.FarmHeight = v end,
+})
+
+FarmTab:CreateSlider({
+	Name = "Orbit Speed",
+	Range = { 1, 20 },
+	Increment = 1,
+	Suffix = " spd",
+	CurrentValue = Config.FarmOrbitSpeed,
+	Flag = "FarmOrbitSpeedSlider",
+	Callback = function(v) Config.FarmOrbitSpeed = v end,
+})
+
+-- Tab 3: Auto Fish
+local FishTab = Window:CreateTab("Auto Fish", 4483362458)
+FishTab:CreateSection("Floating Village - Fish Pond")
+
+FishTab:CreateToggle({
+	Name = "Auto Fish (Instant Prompt)",
+	CurrentValue = false,
+	Flag = "AutoFishToggle",
+	Callback = function(v)
+		Config.AutoFish = v
+		if v and not Config.InstantProximityPrompt then
+			Config.InstantProximityPrompt = true
+			enableInstantPrompts()
+		end
+	end,
+})
+
+FishTab:CreateSlider({
+	Name = "Fish Trigger Delay",
+	Range = { 0.05, 1.50 },
+	Increment = 0.05,
+	Suffix = "s",
+	CurrentValue = Config.FishDelay,
+	Flag = "FishDelaySlider",
+	Callback = function(v) Config.FishDelay = v end,
+})
+
+FishTab:CreateToggle({
+	Name = "Auto Move To Fish Pond",
+	CurrentValue = false,
+	Flag = "FishMoveToPondToggle",
+	Callback = function(v) Config.FishMoveToPond = v end,
+})
+
+FishTab:CreateDropdown({
+	Name = "Pond Move Mode",
+	Options = { "Teleport", "Tween" },
+	CurrentOption = { Config.FishMoveMode },
+	Flag = "FishMoveModeDropdown",
+	Callback = function(opt)
+		local chosen = type(opt) == "table" and opt[1] or opt
+		if chosen then Config.FishMoveMode = chosen end
+	end,
+})
+
+FishTab:CreateSection("Merchant")
+
+FishTab:CreateButton({
+	Name = "Sell All Fish",
+	Callback = function()
+		local ok = triggerSellAllFish()
+		Rayfield:Notify({
+			Title = "RedroseHub",
+			Content = ok and "SellAllFish triggered." or "Failed to trigger SellAllFish.",
+			Duration = 2.5,
+		})
+	end,
+})
+
+FishTab:CreateToggle({
+	Name = "Auto Sell All Fish",
+	CurrentValue = false,
+	Flag = "AutoSellFishToggle",
+	Callback = function(v) Config.AutoSellFish = v end,
+})
+
+FishTab:CreateSlider({
+	Name = "Auto Sell Interval",
+	Range = { 5, 120 },
+	Increment = 5,
+	Suffix = "s",
+	CurrentValue = Config.AutoSellInterval,
+	Flag = "AutoSellIntervalSlider",
+	Callback = function(v) Config.AutoSellInterval = v end,
+})
+
+-- Tab 4: Player
+local PlayerTab = Window:CreateTab("Player", 4483362458)
+PlayerTab:CreateSection("Movement")
+
+PlayerTab:CreateToggle({
+	Name = "Loop WalkSpeed",
+	CurrentValue = false,
+	Flag = "LoopWalkSpeedToggle",
+	Callback = function(v)
+		Config.LoopWalkSpeed = v
+		applyCharacterStats()
+	end,
+})
+
+PlayerTab:CreateSlider({
+	Name = "WalkSpeed",
+	Range = { 1, 200 },
+	Increment = 1,
+	Suffix = " ws",
+	CurrentValue = Config.WalkSpeedValue,
+	Flag = "WalkSpeedSlider",
+	Callback = function(v) Config.WalkSpeedValue = v end,
+})
+
+PlayerTab:CreateToggle({
+	Name = "JumpPower Override",
+	CurrentValue = false,
+	Flag = "JumpPowerToggle",
+	Callback = function(v)
+		Config.JumpPowerEnabled = v
+		applyCharacterStats()
+	end,
+})
+
+PlayerTab:CreateSlider({
+	Name = "JumpPower",
+	Range = { 1, 200 },
+	Increment = 1,
+	Suffix = " jp",
+	CurrentValue = Config.JumpPowerValue,
+	Flag = "JumpPowerSlider",
+	Callback = function(v) Config.JumpPowerValue = v end,
+})
+
+PlayerTab:CreateToggle({
+	Name = "Noclip",
+	CurrentValue = false,
+	Flag = "NoclipToggle",
+	Callback = function(v)
+		Config.Noclip = v
+		applyNoclip()
+	end,
+})
+
+PlayerTab:CreateSection("Performance & Utility")
+
+PlayerTab:CreateToggle({
+	Name = "AntiLag",
+	CurrentValue = false,
+	Flag = "AntiLagToggle",
+	Callback = function(v)
+		Config.AntiLag = v
+		if v then applyAntiLag() end
+	end,
+})
+
+PlayerTab:CreateToggle({
+	Name = "FPS Boost",
+	CurrentValue = false,
+	Flag = "FPSBoostToggle",
+	Callback = function(v)
+		Config.FPSBoost = v
+		if v then applyFPSBoost() end
+	end,
+})
+
+PlayerTab:CreateToggle({
+	Name = "Instant ProximityPrompt",
+	CurrentValue = false,
+	Flag = "InstantPromptToggle",
+	Callback = function(v)
+		Config.InstantProximityPrompt = v
+		if v then
+			enableInstantPrompts()
+		else
+			restorePrompts()
+		end
+	end,
+})
