@@ -1,11 +1,10 @@
--- RedroseHUB | Updated Tactical & ModWeapon Suite (Rayfield UI)
+-- RedroseHUB | Aimbot & AutoFarm Player Suite (Rayfield UI)
 -- Attribution: RedroseHUB / RedroseGG
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
@@ -17,24 +16,23 @@ local State = {
     EspEnabled = true, EspName = true, EspDistance = true, EspChams = true,
     EspFilter = { Bandit = true, Player = true, Drop = true, LootBag = true, SupplyDrop = true, Container = true, DigSpot = true },
 
-    -- Aimbot (Instant Lock + Player Dropdown)
+    -- Aimbot (Instant Lock)
     AimbotEnabled = false, AimbotPart = "Head", AimbotFov = 140,
     AimbotWallCheck = true, AimbotDeadCheck = true, AimbotTargetPlayer = "All",
 
-    -- Silent Aim / Auto-Hit in FOV
-    SilentEnabled = false, SilentPart = "Head", SilentFov = 160,
-    SilentPriority = "Bandit", SilentAutoHit = false, SilentHitRate = 12, -- shots/sec cap
-    SilentWallCheck = true, SilentTargetPlayer = "All",
+    -- AutoFarm Player
+    AutoFarmEnabled = false,
+    AutoFarmTarget = "",
+    AutoFarmMode = "Behind", -- Behind | Under | Above | Orbit
+    AutoFarmDistance = 6,
+    AutoFarmHeight = 0,
+    AutoFarmOrbitSpeed = 7, -- 1 - 40, default 7
+    AutoFarmDeadCheck = true,
 
     -- Movement & CFly
     LoopWalkSpeed = false, WalkSpeed = 16, Noclip = false, InfJump = false,
     CFly = false, CFlySpeed = 28,
-    AntiLag = false, FpsBoost = false, NoFog = false, HideNameRoses = false,
-
-    -- ModWeapon (Client-side / Safe Hooks)
-    NoRecoil = false, NoSpread = false, InfAmmoLocal = false,
-    FireRateMult = 1, DamageMultLocal = 1, FastReloadLocal = false,
-    InstantPrompt = true,
+    NoFog = false, HideNameRoses = false, InstantPrompt = true,
 }
 
 local Colors = {
@@ -49,30 +47,26 @@ local EspFolder = Instance.new("Folder")
 EspFolder.Name = "RedroseHUB_ESP"
 EspFolder.Parent = GuiParent
 
--- Static FOV Circles
+-- Static Aimbot FOV Circle
 local FovGui = Instance.new("ScreenGui")
 FovGui.Name = "RedroseHUB_FOV"
 FovGui.ResetOnSpawn = false
 FovGui.IgnoreGuiInset = true
 FovGui.Parent = GuiParent
 
-local function makeCircle(name, color)
-    local f = Instance.new("Frame")
-    f.Name = name
-    f.AnchorPoint = Vector2.new(0.5, 0.5)
-    f.BackgroundTransparency = 1
-    f.Visible = false
-    f.Parent = FovGui
-    Instance.new("UICorner", f).CornerRadius = UDim.new(1, 0)
-    local s = Instance.new("UIStroke", f)
-    s.Color = color
-    s.Thickness = 1.6
-    s.Transparency = 0.2
-    return f
-end
-
-local AimFovFrame = makeCircle("AimFOV", Color3.fromRGB(255, 80, 80))
-local SilentFovFrame = makeCircle("SilentFOV", Color3.fromRGB(70, 245, 175))
+local AimFovFrame = Instance.new("Frame")
+AimFovFrame.Name = "AimFOV"
+AimFovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+AimFovFrame.BackgroundTransparency = 1
+AimFovFrame.Visible = false
+AimFovFrame.Parent = FovGui
+Instance.new("UICner", AimFovFrame)
+local fovCorner = AimFovFrame:FindFirstChildOfClass("UICorner") or Instance.new("UICorner", AimFovFrame)
+fovCorner.CornerRadius = UDim.new(1, 0)
+local fovStroke = Instance.new("UIStroke", AimFovFrame)
+fovStroke.Color = Color3.fromRGB(255, 80, 80)
+fovStroke.Thickness = 1.6
+fovStroke.Transparency = 0.2
 
 local function isAlive(model)
     local hum = model and model:FindFirstChildOfClass("Humanoid")
@@ -103,117 +97,77 @@ local function hasLineOfSight(fromPos, part, ignoreModel)
     return Workspace:Raycast(fromPos, part.Position - fromPos, params) == nil
 end
 
-local function findTarget(fovRadius, mode, priority, wallCheck, deadCheck, specificPlayer)
+local function findAimbotTarget()
     local vp = Camera.ViewportSize
     local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
     local camPos = Camera.CFrame.Position
-    local bestPart, bestModel, bestDist = nil, nil, fovRadius
+    local bestPart, bestDist = nil, State.AimbotFov
 
-    if specificPlayer and specificPlayer ~= "All" then
-        local targetPlr = Players:FindFirstChild(specificPlayer)
+    if State.AimbotTargetPlayer and State.AimbotTargetPlayer ~= "All" then
+        local targetPlr = Players:FindFirstChild(State.AimbotTargetPlayer)
         local m = targetPlr and targetPlr.Character
         if m then
             local alive = select(1, isAlive(m))
-            if not deadCheck or alive then
-                local pt = getPart(m, mode)
+            if not State.AimbotDeadCheck or alive then
+                local pt = getPart(m, State.AimbotPart)
                 if pt then
                     local sp, onScreen = Camera:WorldToViewportPoint(pt.Position)
                     if onScreen and sp.Z > 0 then
                         local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-                        if d <= fovRadius and (not wallCheck or hasLineOfSight(camPos, pt, m)) then
-                            return pt, m
+                        if d <= State.AimbotFov and (not State.AimbotWallCheck or hasLineOfSight(camPos, pt, m)) then
+                            return pt
                         end
                     end
                 end
             end
         end
-        return nil, nil
+        return nil
     end
 
-    local order = priority == "Player" and { "Player", "Bandit" } or { "Bandit", "Player" }
-    for _, grp in ipairs(order) do
-        local models = {}
-        if grp == "Bandit" then
-            local npcs = Workspace:FindFirstChild("NPCs")
-            if npcs then
-                for _, m in ipairs(npcs:GetChildren()) do table.insert(models, m) end
-            end
-        else
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and p.Character then table.insert(models, p.Character) end
-            end
-        end
-        for _, m in ipairs(models) do
-            local alive = select(1, isAlive(m))
-            if deadCheck and not alive then continue end
-            local pt = getPart(m, mode)
-            if not pt then continue end
-            local sp, onScreen = Camera:WorldToViewportPoint(pt.Position)
-            if not onScreen or sp.Z <= 0 then continue end
-            local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-            if d <= bestDist and (not wallCheck or hasLineOfSight(camPos, pt, m)) then
-                bestDist = d
-                bestPart, bestModel = pt, m
-            end
-        end
-        if bestPart then return bestPart, bestModel end
+    local candidates = {}
+    local npcs = Workspace:FindFirstChild("NPCs")
+    if npcs then
+        for _, m in ipairs(npcs:GetChildren()) do table.insert(candidates, m) end
     end
-    return nil, nil
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then table.insert(candidates, p.Character) end
+    end
+
+    for _, m in ipairs(candidates) do
+        local alive = select(1, isAlive(m))
+        if State.AimbotDeadCheck and not alive then continue end
+        local pt = getPart(m, State.AimbotPart)
+        if not pt then continue end
+        local sp, onScreen = Camera:WorldToViewportPoint(pt.Position)
+        if not onScreen or sp.Z <= 0 then continue end
+        local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+        if d <= bestDist and (not State.AimbotWallCheck or hasLineOfSight(camPos, pt, m)) then
+            bestDist = d
+            bestPart = pt
+        end
+    end
+    return bestPart
 end
 
-local function getPlayerNames()
-    local list = { "All" }
+-- Player List Auto-Refresh Helpers
+local function getOtherPlayerNames()
+    local list = {}
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LocalPlayer then table.insert(list, p.Name) end
+    end
+    table.sort(list)
+    return list
+end
+
+local function getAimbotPlayerNames()
+    local list = { "All" }
+    for _, name in ipairs(getOtherPlayerNames()) do
+        table.insert(list, name)
     end
     return list
 end
 
--- Silent Aim / Auto-Hit Sender (WeaponKit.Remotes.Fire fallback + hook guard)
-local CurrentSilent = nil
-local lastAutoHit = 0
-
-local function sendSilentHit(targetPart)
-    if not targetPart or not targetPart.Parent then return end
-    local char = LocalPlayer.Character
-    local head = char and char:FindFirstChild("Head")
-    local origin = head and head.Position or Camera.CFrame.Position
-    local targetPos = targetPart.Position
-    local dir = (targetPos - origin).Unit
-
-    local kit = ReplicatedStorage:FindFirstChild("WeaponKit")
-    local remotes = kit and kit:FindFirstChild("Remotes")
-    local fireRemote = remotes and remotes:FindFirstChild("Fire")
-    if fireRemote and fireRemote:IsA("RemoteEvent") then
-        local shotId = math.random(10000, 999999)
-        pcall(function()
-            fireRemote:FireServer(origin, dir, targetPart, targetPos, shotId, Workspace:GetServerTimeNow(), {})
-        end)
-    end
-end
-
--- Hook __namecall for Silent Aim redirect (when executor supports)
-if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
-    local oldNamecall
-    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-        local method = getnamecallmethod()
-        if State.SilentEnabled and CurrentSilent and CurrentSilent.Part and method == "FireServer" then
-            if self.Name == "Fire" and self.Parent and self.Parent.Name == "Remotes" then
-                local args = { ... }
-                local origin = typeof(args[1]) == "Vector3" and args[1] or Camera.CFrame.Position
-                local hitPart = CurrentSilent.Part
-                local hitPos = hitPart.Position
-                args[2] = (hitPos - origin).Unit
-                args[3] = hitPart
-                args[4] = hitPos
-                return oldNamecall(self, unpack(args))
-            end
-        end
-        return oldNamecall(self, ...)
-    end)
-end
-
--- CFly (Smooth Analog/Mobile + Zero Drift Gravity Lock)
+-- CFly (Smooth Analog/Mobile)
 local flyBV, flyGyro
 local function stopCFly()
     if flyBV then flyBV:Destroy() flyBV = nil end
@@ -243,15 +197,39 @@ local function stepCFly()
     local camCF = Camera.CFrame
     local vel = Vector3.zero
     if move.Magnitude > 0.05 then
-        local forward = camCF.LookVector * move:Dot(camCF.LookVector)
-        local right = camCF.RightVector * move:Dot(camCF.RightVector)
-        local dir = (forward + right)
+        local dir = (camCF.LookVector * move:Dot(camCF.LookVector)) + (camCF.RightVector * move:Dot(camCF.RightVector))
         if dir.Magnitude > 0.01 then
             vel = dir.Unit * (move.Magnitude * State.CFlySpeed)
         end
     end
     flyBV.Velocity = vel
     flyGyro.CFrame = CFrame.lookAt(root.Position, root.Position + camCF.LookVector)
+end
+
+-- AutoFarm Player Position Calculator
+local orbitAngle = 0
+local function computeFarmCFrame(targetRoot, dt)
+    local dist = State.AutoFarmDistance
+    local h = State.AutoFarmHeight
+    local mode = State.AutoFarmMode
+
+    if mode == "Behind" then
+        local pos = targetRoot.Position - (targetRoot.CFrame.LookVector * dist) + Vector3.new(0, h, 0)
+        return CFrame.lookAt(pos, targetRoot.Position)
+    elseif mode == "Under" then
+        local underOffset = math.max(dist, 3) + math.abs(h)
+        local pos = targetRoot.Position - Vector3.new(0, underOffset, 0)
+        return CFrame.lookAt(pos, targetRoot.Position + Vector3.new(0, 1.5, 0))
+    elseif mode == "Above" then
+        local aboveOffset = math.max(dist, 3) + math.abs(h)
+        local pos = targetRoot.Position + Vector3.new(0, aboveOffset, 0)
+        return CFrame.lookAt(pos, targetRoot.Position)
+    else -- Orbit
+        orbitAngle += math.rad(State.AutoFarmOrbitSpeed * 36) * dt
+        local offset = Vector3.new(math.cos(orbitAngle) * dist, h, math.sin(orbitAngle) * dist)
+        local pos = targetRoot.Position + offset
+        return CFrame.lookAt(pos, targetRoot.Position)
+    end
 end
 
 -- ESP Cache
@@ -319,18 +297,126 @@ end
 
 -- Rayfield UI
 local Window = Rayfield:CreateWindow({
-    Name = "RedroseHUB | ModWeapon & Tactical",
+    Name = "RedroseHUB | Aimbot & AutoFarm",
     LoadingTitle = "RedroseHUB",
     LoadingSubtitle = "RedroseGG",
     ConfigurationSaving = { Enabled = false },
 })
 
+local FarmTab = Window:CreateTab("AutoFarm Player", 4483362458)
+local AimTab = Window:CreateTab("Aimbot", 4483362458)
 local EspTab = Window:CreateTab("ESP", 4483362458)
-local AimTab = Window:CreateTab("Aim & Silent", 4483362458)
-local WepTab = Window:CreateTab("ModWeapon", 4483362458)
 local MoveTab = Window:CreateTab("Move & World", 4483362458)
 
--- ESP
+local initialOthers = getOtherPlayerNames()
+State.AutoFarmTarget = initialOthers[1] or ""
+
+-- AutoFarm Player UI
+FarmTab:CreateToggle({
+    Name = "AutoFarm Player (TP + Lock Head Camera)",
+    CurrentValue = false,
+    Callback = function(v) State.AutoFarmEnabled = v end,
+})
+
+local FarmPlayerDrop = FarmTab:CreateDropdown({
+    Name = "Select Target Player (Auto-Refresh)",
+    Options = #initialOthers > 0 and initialOthers or { "None" },
+    CurrentOption = { initialOthers[1] or "None" },
+    Callback = function(v)
+        local selected = type(v) == "table" and v[1] or v
+        State.AutoFarmTarget = selected ~= "None" and selected or ""
+    end,
+})
+
+FarmTab:CreateDropdown({
+    Name = "Position Mode",
+    Options = { "Behind", "Under", "Above", "Orbit" },
+    CurrentOption = { "Behind" },
+    Callback = function(v) State.AutoFarmMode = type(v) == "table" and v[1] or v end,
+})
+
+FarmTab:CreateSlider({
+    Name = "Distance",
+    Range = { 1, 35 },
+    Increment = 1,
+    CurrentValue = 6,
+    Callback = function(v) State.AutoFarmDistance = v end,
+})
+
+FarmTab:CreateSlider({
+    Name = "Height",
+    Range = { -20, 25 },
+    Increment = 1,
+    CurrentValue = 0,
+    Callback = function(v) State.AutoFarmHeight = v end,
+})
+
+FarmTab:CreateSlider({
+    Name = "Orbit Speed",
+    Range = { 1, 40 },
+    Increment = 1,
+    CurrentValue = 7,
+    Callback = function(v) State.AutoFarmOrbitSpeed = v end,
+})
+
+FarmTab:CreateToggle({
+    Name = "Skip Dead Target",
+    CurrentValue = true,
+    Callback = function(v) State.AutoFarmDeadCheck = v end,
+})
+
+-- Aimbot UI
+AimTab:CreateToggle({ Name = "Aimbot (Instant Lock)", CurrentValue = false, Callback = function(v) State.AimbotEnabled = v end })
+AimTab:CreateDropdown({ Name = "Aimbot Part", Options = { "Head", "Body" }, CurrentOption = { "Head" }, Callback = function(v) State.AimbotPart = type(v) == "table" and v[1] or v end })
+AimTab:CreateSlider({ Name = "Aimbot FOV", Range = { 30, 400 }, Increment = 5, CurrentValue = 140, Callback = function(v) State.AimbotFov = v end })
+local AimPlayerDrop = AimTab:CreateDropdown({
+    Name = "Aimbot Target Player (Auto-Refresh)",
+    Options = getAimbotPlayerNames(),
+    CurrentOption = { "All" },
+    Callback = function(v) State.AimbotTargetPlayer = type(v) == "table" and v[1] or v end,
+})
+AimTab:CreateToggle({ Name = "Aimbot WallCheck", CurrentValue = true, Callback = function(v) State.AimbotWallCheck = v end })
+AimTab:CreateToggle({ Name = "Aimbot Dead Check", CurrentValue = true, Callback = function(v) State.AimbotDeadCheck = v end })
+
+-- Auto-Refresh Player Dropdowns on Join / Leave
+local function refreshPlayerDropdowns()
+    local others = getOtherPlayerNames()
+    local farmOpts = #others > 0 and others or { "None" }
+    local nextFarmTarget = table.find(others, State.AutoFarmTarget) and State.AutoFarmTarget or (others[1] or "")
+    State.AutoFarmTarget = nextFarmTarget
+
+    pcall(function()
+        FarmPlayerDrop:Refresh(farmOpts, true)
+        FarmPlayerDrop:Set({ nextFarmTarget ~= "" and nextFarmTarget or "None" })
+    end)
+
+    local aimOpts = getAimbotPlayerNames()
+    local nextAimTarget = table.find(aimOpts, State.AimbotTargetPlayer) and State.AimbotTargetPlayer or "All"
+    State.AimbotTargetPlayer = nextAimTarget
+
+    pcall(function()
+        AimPlayerDrop:Refresh(aimOpts, true)
+        AimPlayerDrop:Set({ nextAimTarget })
+    end)
+end
+
+Players.PlayerAdded:Connect(function()
+    task.wait(0.15)
+    refreshPlayerDropdowns()
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+    if plr.Name == State.AutoFarmTarget then
+        State.AutoFarmTarget = ""
+    end
+    if plr.Name == State.AimbotTargetPlayer then
+        State.AimbotTargetPlayer = "All"
+    end
+    task.wait(0.05)
+    refreshPlayerDropdowns()
+end)
+
+-- ESP UI
 EspTab:CreateToggle({ Name = "ESP Name", CurrentValue = true, Callback = function(v) State.EspName = v end })
 EspTab:CreateToggle({ Name = "ESP Distance", CurrentValue = true, Callback = function(v) State.EspDistance = v end })
 EspTab:CreateToggle({ Name = "ESP Chams", CurrentValue = true, Callback = function(v) State.EspChams = v end })
@@ -338,51 +424,14 @@ for _, c in ipairs({ "Bandit", "Player", "Drop", "LootBag", "SupplyDrop", "Conta
     EspTab:CreateToggle({ Name = "Show " .. c, CurrentValue = true, Callback = function(v) State.EspFilter[c] = v end })
 end
 
--- Aimbot & Silent
-AimTab:CreateToggle({ Name = "Aimbot (Instant Lock)", CurrentValue = false, Callback = function(v) State.AimbotEnabled = v end })
-AimTab:CreateDropdown({ Name = "Aimbot Part", Options = { "Head", "Body" }, CurrentOption = { "Head" }, Callback = function(v) State.AimbotPart = type(v)=="table" and v[1] or v end })
-AimTab:CreateSlider({ Name = "Aimbot FOV", Range = { 30, 400 }, Increment = 5, CurrentValue = 140, Callback = function(v) State.AimbotFov = v end })
-local AimPlayerDrop = AimTab:CreateDropdown({ Name = "Aimbot Target Player", Options = getPlayerNames(), CurrentOption = { "All" }, Callback = function(v) State.AimbotTargetPlayer = type(v)=="table" and v[1] or v end })
-AimTab:CreateToggle({ Name = "Aimbot WallCheck", CurrentValue = true, Callback = function(v) State.AimbotWallCheck = v end })
-AimTab:CreateToggle({ Name = "Aimbot Dead Check", CurrentValue = true, Callback = function(v) State.AimbotDeadCheck = v end })
-
-AimTab:CreateToggle({ Name = "Silent Aim / Hit", CurrentValue = false, Callback = function(v) State.SilentEnabled = v end })
-AimTab:CreateToggle({ Name = "Auto-Hit in FOV (No Manual Fire)", CurrentValue = false, Callback = function(v) State.SilentAutoHit = v end })
-AimTab:CreateDropdown({ Name = "Silent Priority", Options = { "Bandit", "Player" }, CurrentOption = { "Bandit" }, Callback = function(v) State.SilentPriority = type(v)=="table" and v[1] or v end })
-AimTab:CreateDropdown({ Name = "Silent Part", Options = { "Head", "Body" }, CurrentOption = { "Head" }, Callback = function(v) State.SilentPart = type(v)=="table" and v[1] or v end })
-AimTab:CreateSlider({ Name = "Silent FOV", Range = { 30, 400 }, Increment = 5, CurrentValue = 160, Callback = function(v) State.SilentFov = v end })
-AimTab:CreateSlider({ Name = "Auto-Hit Rate (shots/s)", Range = { 1, 25 }, Increment = 1, CurrentValue = 12, Callback = function(v) State.SilentHitRate = v end })
-local SilentPlayerDrop = AimTab:CreateDropdown({ Name = "Silent Target Player", Options = getPlayerNames(), CurrentOption = { "All" }, Callback = function(v) State.SilentTargetPlayer = type(v)=="table" and v[1] or v end })
-AimTab:CreateToggle({ Name = "Silent WallCheck", CurrentValue = true, Callback = function(v) State.SilentWallCheck = v end })
-
-AimTab:CreateButton({
-    Name = "Refresh Player List",
-    Callback = function()
-        local names = getPlayerNames()
-        pcall(function() AimPlayerDrop:Refresh(names, true) end)
-        pcall(function() SilentPlayerDrop:Refresh(names, true) end)
-    end,
-})
-
--- ModWeapon
-WepTab:CreateToggle({ Name = "No Recoil (Client)", CurrentValue = false, Callback = function(v) State.NoRecoil = v end })
-WepTab:CreateToggle({ Name = "No Spread (Client)", CurrentValue = false, Callback = function(v) State.NoSpread = v end })
-WepTab:CreateToggle({ Name = "Inf Ammo Attr (Local)", CurrentValue = false, Callback = function(v)
-    State.InfAmmoLocal = v
-    LocalPlayer:SetAttribute("InfAmmo", v or nil)
-end })
-WepTab:CreateSlider({ Name = "Fire Rate Mult (Local)", Range = { 1, 5 }, Increment = 0.25, CurrentValue = 1, Callback = function(v) State.FireRateMult = v end })
-WepTab:CreateSlider({ Name = "Damage Mult (Local)", Range = { 1, 5 }, Increment = 0.25, CurrentValue = 1, Callback = function(v) State.DamageMultLocal = v end })
-WepTab:CreateToggle({ Name = "Fast Reload Attr (Local)", CurrentValue = false, Callback = function(v) State.FastReloadLocal = v end })
-WepTab:CreateToggle({ Name = "Instant ProximityPrompt", CurrentValue = true, Callback = function(v) State.InstantPrompt = v end })
-
--- Move & World
+-- Move & World UI
 MoveTab:CreateToggle({ Name = "Loop WalkSpeed", CurrentValue = false, Callback = function(v) State.LoopWalkSpeed = v end })
 MoveTab:CreateSlider({ Name = "WalkSpeed", Range = { 1, 100 }, Increment = 1, CurrentValue = 16, Callback = function(v) State.WalkSpeed = v end })
 MoveTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) State.Noclip = v end })
 MoveTab:CreateToggle({ Name = "Inf Jump", CurrentValue = false, Callback = function(v) State.InfJump = v end })
 MoveTab:CreateToggle({ Name = "CFly (Analog/Fixed)", CurrentValue = false, Callback = function(v) State.CFly = v if not v then stopCFly() end end })
 MoveTab:CreateSlider({ Name = "CFly Speed", Range = { 1, 55 }, Increment = 1, CurrentValue = 28, Callback = function(v) State.CFlySpeed = v end })
+MoveTab:CreateToggle({ Name = "Instant ProximityPrompt", CurrentValue = true, Callback = function(v) State.InstantPrompt = v end })
 MoveTab:CreateToggle({ Name = "No Fog", CurrentValue = false, Callback = function(v) if v then Lighting.FogEnd = 1e6 Lighting.FogStart = 1e6 end end })
 MoveTab:CreateToggle({ Name = "Name Hider (Roses)", CurrentValue = false, Callback = function(v)
     State.HideNameRoses = v
@@ -397,13 +446,13 @@ MiniGui.ResetOnSpawn = false
 MiniGui.Parent = GuiParent
 
 local MiniBtn = Instance.new("TextButton")
-MiniBtn.Size = UDim2.fromOffset(78, 38)
-MiniBtn.Position = UDim2.new(1, -96, 0, 14)
+MiniBtn.Size = UDim2.fromOffset(88, 38)
+MiniBtn.Position = UDim2.new(1, -106, 0, 14)
 MiniBtn.BackgroundColor3 = Color3.fromRGB(30, 32, 40)
 MiniBtn.TextColor3 = Color3.new(1, 1, 1)
 MiniBtn.Font = Enum.Font.GothamBold
-MiniBtn.TextSize = 12
-MiniBtn.Text = "CFLY: OFF"
+MiniBtn.TextSize = 11
+MiniBtn.Text = "FARM: OFF"
 MiniBtn.Active = true
 MiniBtn.Parent = MiniGui
 Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 10)
@@ -423,10 +472,9 @@ end)
 UserInputService.InputEnded:Connect(function(i)
     if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType.MouseButton1) then
         if dragStart and (i.Position - dragStart).Magnitude < 10 then
-            State.CFly = not State.CFly
-            MiniBtn.Text = State.CFly and "CFLY: ON" or "CFLY: OFF"
-            MiniBtn.BackgroundColor3 = State.CFly and Color3.fromRGB(185, 40, 80) or Color3.fromRGB(30, 32, 40)
-            if not State.CFly then stopCFly() end
+            State.AutoFarmEnabled = not State.AutoFarmEnabled
+            MiniBtn.Text = State.AutoFarmEnabled and "FARM: ON" or "FARM: OFF"
+            MiniBtn.BackgroundColor3 = State.AutoFarmEnabled and Color3.fromRGB(185, 40, 80) or Color3.fromRGB(30, 32, 40)
         end
         dragging = false
     end
@@ -493,18 +541,14 @@ task.spawn(function()
     end
 end)
 
--- Main Loops
-RunService.RenderStepped:Connect(function()
+-- Main Render Loop (Camera Lock for AutoFarm + Aimbot)
+RunService.RenderStepped:Connect(function(dt)
     local vp = Camera.ViewportSize
     local c = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 
     AimFovFrame.Visible = State.AimbotEnabled
     AimFovFrame.Position = UDim2.fromOffset(c.X, c.Y)
     AimFovFrame.Size = UDim2.fromOffset(State.AimbotFov * 2, State.AimbotFov * 2)
-
-    SilentFovFrame.Visible = State.SilentEnabled
-    SilentFovFrame.Position = UDim2.fromOffset(c.X, c.Y)
-    SilentFovFrame.Size = UDim2.fromOffset(State.SilentFov * 2, State.SilentFov * 2)
 
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -513,39 +557,41 @@ RunService.RenderStepped:Connect(function()
         for _, part in ipairs(char:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end
     end
 
-    if State.NoRecoil then
-        pcall(function() Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, Camera.CFrame.Position + Camera.CFrame.LookVector) end)
+    local farmLockedHead = false
+    if State.AutoFarmEnabled and State.AutoFarmTarget ~= "" then
+        local targetPlr = Players:FindFirstChild(State.AutoFarmTarget)
+        local tChar = targetPlr and targetPlr.Character
+        local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+        local tHead = getPart(tChar, "Head")
+        local alive = select(1, isAlive(tChar))
+
+        if tRoot and tHead and (not State.AutoFarmDeadCheck or alive) then
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if root then
+                local farmCF = computeFarmCFrame(tRoot, dt)
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.CFrame = CFrame.lookAt(farmCF.Position, tHead.Position)
+            end
+            Camera.CameraType = Enum.CameraType.Scriptable
+            Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, tHead.Position)
+            farmLockedHead = true
+        end
     end
 
-    -- Instant Aimbot Lock (no lerp)
-    if State.AimbotEnabled then
-        local pt = findTarget(State.AimbotFov, State.AimbotPart, "Bandit", State.AimbotWallCheck, State.AimbotDeadCheck, State.AimbotTargetPlayer)
+    if not farmLockedHead and Camera.CameraType == Enum.CameraType.Scriptable then
+        Camera.CameraType = Enum.CameraType.Custom
+    end
+
+    if not farmLockedHead and State.AimbotEnabled then
+        local pt = findAimbotTarget()
         if pt then
             Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, pt.Position)
         end
-    end
-
-    -- Silent Aim & Auto-Hit in FOV
-    if State.SilentEnabled then
-        local sPt, sModel = findTarget(State.SilentFov, State.SilentPart, State.SilentPriority, State.SilentWallCheck, true, State.SilentTargetPlayer)
-        CurrentSilent = (sPt and sModel) and { Part = sPt, Model = sModel } or nil
-        if State.SilentAutoHit and CurrentSilent then
-            local interval = 1 / math.max(State.SilentHitRate, 1)
-            if os.clock() - lastAutoHit >= interval then
-                lastAutoHit = os.clock()
-                sendSilentHit(CurrentSilent.Part)
-            end
-        end
-    else
-        CurrentSilent = nil
     end
 end)
 
 RunService.Heartbeat:Connect(function()
     if State.CFly then
         stepCFly()
-    end
-    if State.FastReloadLocal and LocalPlayer.Character then
-        LocalPlayer.Character:SetAttribute("ReloadLen", 0.05)
     end
 end)
