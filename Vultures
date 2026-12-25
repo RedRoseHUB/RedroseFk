@@ -1,0 +1,551 @@
+-- RedroseHUB | Updated Tactical & ModWeapon Suite (Rayfield UI)
+-- Attribution: RedroseHUB / RedroseGG
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local State = {
+    -- ESP
+    EspEnabled = true, EspName = true, EspDistance = true, EspChams = true,
+    EspFilter = { Bandit = true, Player = true, Drop = true, LootBag = true, SupplyDrop = true, Container = true, DigSpot = true },
+
+    -- Aimbot (Instant Lock + Player Dropdown)
+    AimbotEnabled = false, AimbotPart = "Head", AimbotFov = 140,
+    AimbotWallCheck = true, AimbotDeadCheck = true, AimbotTargetPlayer = "All",
+
+    -- Silent Aim / Auto-Hit in FOV
+    SilentEnabled = false, SilentPart = "Head", SilentFov = 160,
+    SilentPriority = "Bandit", SilentAutoHit = false, SilentHitRate = 12, -- shots/sec cap
+    SilentWallCheck = true, SilentTargetPlayer = "All",
+
+    -- Movement & CFly
+    LoopWalkSpeed = false, WalkSpeed = 16, Noclip = false, InfJump = false,
+    CFly = false, CFlySpeed = 28,
+    AntiLag = false, FpsBoost = false, NoFog = false, HideNameRoses = false,
+
+    -- ModWeapon (Client-side / Safe Hooks)
+    NoRecoil = false, NoSpread = false, InfAmmoLocal = false,
+    FireRateMult = 1, DamageMultLocal = 1, FastReloadLocal = false,
+    InstantPrompt = true,
+}
+
+local Colors = {
+    Bandit = Color3.fromRGB(255, 65, 65), Player = Color3.fromRGB(80, 190, 255),
+    Drop = Color3.fromRGB(255, 225, 90), LootBag = Color3.fromRGB(255, 150, 50),
+    SupplyDrop = Color3.fromRGB(235, 50, 140), Container = Color3.fromRGB(165, 120, 255),
+    DigSpot = Color3.fromRGB(80, 235, 130),
+}
+
+local GuiParent = gethui and gethui() or LocalPlayer:WaitForChild("PlayerGui")
+local EspFolder = Instance.new("Folder")
+EspFolder.Name = "RedroseHUB_ESP"
+EspFolder.Parent = GuiParent
+
+-- Static FOV Circles
+local FovGui = Instance.new("ScreenGui")
+FovGui.Name = "RedroseHUB_FOV"
+FovGui.ResetOnSpawn = false
+FovGui.IgnoreGuiInset = true
+FovGui.Parent = GuiParent
+
+local function makeCircle(name, color)
+    local f = Instance.new("Frame")
+    f.Name = name
+    f.AnchorPoint = Vector2.new(0.5, 0.5)
+    f.BackgroundTransparency = 1
+    f.Visible = false
+    f.Parent = FovGui
+    Instance.new("UICorner", f).CornerRadius = UDim.new(1, 0)
+    local s = Instance.new("UIStroke", f)
+    s.Color = color
+    s.Thickness = 1.6
+    s.Transparency = 0.2
+    return f
+end
+
+local AimFovFrame = makeCircle("AimFOV", Color3.fromRGB(255, 80, 80))
+local SilentFovFrame = makeCircle("SilentFOV", Color3.fromRGB(70, 245, 175))
+
+local function isAlive(model)
+    local hum = model and model:FindFirstChildOfClass("Humanoid")
+    return hum and hum.Health > 0, hum
+end
+
+local function getPart(model, mode)
+    if not model then return nil end
+    if mode == "Head" then
+        return model:FindFirstChild("Head") or model:FindFirstChild("HB_Head") or model:FindFirstChild("HumanoidRootPart")
+    end
+    return model:FindFirstChild("UpperTorso") or model:FindFirstChild("HB_UpperTorso") or model:FindFirstChild("HumanoidRootPart")
+end
+
+local function hasLineOfSight(fromPos, part, ignoreModel)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local list = { LocalPlayer.Character, EspFolder }
+    if ignoreModel then table.insert(list, ignoreModel) end
+    for _, n in ipairs({ "NPCs", "LootBags", "DroppedGuns", "WeaponDebris" }) do
+        local folder = Workspace:FindFirstChild(n)
+        if folder then table.insert(list, folder) end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character then table.insert(list, p.Character) end
+    end
+    params.FilterDescendantsInstances = list
+    return Workspace:Raycast(fromPos, part.Position - fromPos, params) == nil
+end
+
+local function findTarget(fovRadius, mode, priority, wallCheck, deadCheck, specificPlayer)
+    local vp = Camera.ViewportSize
+    local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local camPos = Camera.CFrame.Position
+    local bestPart, bestModel, bestDist = nil, nil, fovRadius
+
+    if specificPlayer and specificPlayer ~= "All" then
+        local targetPlr = Players:FindFirstChild(specificPlayer)
+        local m = targetPlr and targetPlr.Character
+        if m then
+            local alive = select(1, isAlive(m))
+            if not deadCheck or alive then
+                local pt = getPart(m, mode)
+                if pt then
+                    local sp, onScreen = Camera:WorldToViewportPoint(pt.Position)
+                    if onScreen and sp.Z > 0 then
+                        local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                        if d <= fovRadius and (not wallCheck or hasLineOfSight(camPos, pt, m)) then
+                            return pt, m
+                        end
+                    end
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    local order = priority == "Player" and { "Player", "Bandit" } or { "Bandit", "Player" }
+    for _, grp in ipairs(order) do
+        local models = {}
+        if grp == "Bandit" then
+            local npcs = Workspace:FindFirstChild("NPCs")
+            if npcs then
+                for _, m in ipairs(npcs:GetChildren()) do table.insert(models, m) end
+            end
+        else
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.Character then table.insert(models, p.Character) end
+            end
+        end
+        for _, m in ipairs(models) do
+            local alive = select(1, isAlive(m))
+            if deadCheck and not alive then continue end
+            local pt = getPart(m, mode)
+            if not pt then continue end
+            local sp, onScreen = Camera:WorldToViewportPoint(pt.Position)
+            if not onScreen or sp.Z <= 0 then continue end
+            local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+            if d <= bestDist and (not wallCheck or hasLineOfSight(camPos, pt, m)) then
+                bestDist = d
+                bestPart, bestModel = pt, m
+            end
+        end
+        if bestPart then return bestPart, bestModel end
+    end
+    return nil, nil
+end
+
+local function getPlayerNames()
+    local list = { "All" }
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then table.insert(list, p.Name) end
+    end
+    return list
+end
+
+-- Silent Aim / Auto-Hit Sender (WeaponKit.Remotes.Fire fallback + hook guard)
+local CurrentSilent = nil
+local lastAutoHit = 0
+
+local function sendSilentHit(targetPart)
+    if not targetPart or not targetPart.Parent then return end
+    local char = LocalPlayer.Character
+    local head = char and char:FindFirstChild("Head")
+    local origin = head and head.Position or Camera.CFrame.Position
+    local targetPos = targetPart.Position
+    local dir = (targetPos - origin).Unit
+
+    local kit = ReplicatedStorage:FindFirstChild("WeaponKit")
+    local remotes = kit and kit:FindFirstChild("Remotes")
+    local fireRemote = remotes and remotes:FindFirstChild("Fire")
+    if fireRemote and fireRemote:IsA("RemoteEvent") then
+        local shotId = math.random(10000, 999999)
+        pcall(function()
+            fireRemote:FireServer(origin, dir, targetPart, targetPos, shotId, Workspace:GetServerTimeNow(), {})
+        end)
+    end
+end
+
+-- Hook __namecall for Silent Aim redirect (when executor supports)
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if State.SilentEnabled and CurrentSilent and CurrentSilent.Part and method == "FireServer" then
+            if self.Name == "Fire" and self.Parent and self.Parent.Name == "Remotes" then
+                local args = { ... }
+                local origin = typeof(args[1]) == "Vector3" and args[1] or Camera.CFrame.Position
+                local hitPart = CurrentSilent.Part
+                local hitPos = hitPart.Position
+                args[2] = (hitPos - origin).Unit
+                args[3] = hitPart
+                args[4] = hitPos
+                return oldNamecall(self, unpack(args))
+            end
+        end
+        return oldNamecall(self, ...)
+    end)
+end
+
+-- CFly (Smooth Analog/Mobile + Zero Drift Gravity Lock)
+local flyBV, flyGyro
+local function stopCFly()
+    if flyBV then flyBV:Destroy() flyBV = nil end
+    if flyGyro then flyGyro:Destroy() flyGyro = nil end
+end
+
+local function stepCFly()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (root and hum) then return end
+
+    if not flyBV or not flyBV.Parent then
+        flyBV = Instance.new("BodyVelocity")
+        flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        flyBV.P = 1250
+        flyBV.Parent = root
+    end
+    if not flyGyro or not flyGyro.Parent then
+        flyGyro = Instance.new("BodyGyro")
+        flyGyro.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+        flyGyro.P = 2500
+        flyGyro.Parent = root
+    end
+
+    local move = hum.MoveDirection
+    local camCF = Camera.CFrame
+    local vel = Vector3.zero
+    if move.Magnitude > 0.05 then
+        local forward = camCF.LookVector * move:Dot(camCF.LookVector)
+        local right = camCF.RightVector * move:Dot(camCF.RightVector)
+        local dir = (forward + right)
+        if dir.Magnitude > 0.01 then
+            vel = dir.Unit * (move.Magnitude * State.CFlySpeed)
+        end
+    end
+    flyBV.Velocity = vel
+    flyGyro.CFrame = CFrame.lookAt(root.Position, root.Position + camCF.LookVector)
+end
+
+-- ESP Cache
+local Cache = {}
+local function clearEsp()
+    for k, v in pairs(Cache) do
+        if v.Gui then v.Gui:Destroy() end
+        if v.HL then v.HL:Destroy() end
+        Cache[k] = nil
+    end
+end
+
+local function drawEsp(id, target, cat, text)
+    if not State.EspEnabled or not State.EspFilter[cat] or not target or not target.Parent then
+        local old = Cache[id]
+        if old then
+            if old.Gui then old.Gui:Destroy() end
+            if old.HL then old.HL:Destroy() end
+            Cache[id] = nil
+        end
+        return
+    end
+    local anchor = target:IsA("BasePart") and target or (target:FindFirstChild("HumanoidRootPart") or target:FindFirstChildWhichIsA("BasePart", true))
+    if not anchor then return end
+    local col = Colors[cat] or Color3.new(1, 1, 1)
+    local entry = Cache[id] or {}
+    Cache[id] = entry
+
+    if State.EspName or State.EspDistance then
+        if not entry.Gui or not entry.Gui.Parent then
+            local bb = Instance.new("BillboardGui")
+            bb.AlwaysOnTop = true
+            bb.Size = UDim2.fromOffset(185, 28)
+            bb.StudsOffset = Vector3.new(0, 2.5, 0)
+            bb.Parent = EspFolder
+            local lbl = Instance.new("TextLabel")
+            lbl.Name = "T"
+            lbl.Size = UDim2.fromScale(1, 1)
+            lbl.BackgroundTransparency = 1
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 12
+            lbl.TextStrokeTransparency = 0.25
+            lbl.Parent = bb
+            entry.Gui = bb
+        end
+        entry.Gui.Adornee = anchor
+        local lbl = entry.Gui:FindFirstChild("T")
+        if lbl then lbl.Text = text lbl.TextColor3 = col end
+    end
+
+    if State.EspChams and (target:IsA("Model") or target:IsA("BasePart")) then
+        if not entry.HL or not entry.HL.Parent then
+            local hl = Instance.new("Highlight")
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.FillTransparency = 0.65
+            hl.OutlineTransparency = 0.1
+            hl.Parent = EspFolder
+            entry.HL = hl
+        end
+        entry.HL.Adornee = target
+        entry.HL.FillColor = col
+        entry.HL.OutlineColor = col
+    end
+end
+
+-- Rayfield UI
+local Window = Rayfield:CreateWindow({
+    Name = "RedroseHUB | ModWeapon & Tactical",
+    LoadingTitle = "RedroseHUB",
+    LoadingSubtitle = "RedroseGG",
+    ConfigurationSaving = { Enabled = false },
+})
+
+local EspTab = Window:CreateTab("ESP", 4483362458)
+local AimTab = Window:CreateTab("Aim & Silent", 4483362458)
+local WepTab = Window:CreateTab("ModWeapon", 4483362458)
+local MoveTab = Window:CreateTab("Move & World", 4483362458)
+
+-- ESP
+EspTab:CreateToggle({ Name = "ESP Name", CurrentValue = true, Callback = function(v) State.EspName = v end })
+EspTab:CreateToggle({ Name = "ESP Distance", CurrentValue = true, Callback = function(v) State.EspDistance = v end })
+EspTab:CreateToggle({ Name = "ESP Chams", CurrentValue = true, Callback = function(v) State.EspChams = v end })
+for _, c in ipairs({ "Bandit", "Player", "Drop", "LootBag", "SupplyDrop", "Container", "DigSpot" }) do
+    EspTab:CreateToggle({ Name = "Show " .. c, CurrentValue = true, Callback = function(v) State.EspFilter[c] = v end })
+end
+
+-- Aimbot & Silent
+AimTab:CreateToggle({ Name = "Aimbot (Instant Lock)", CurrentValue = false, Callback = function(v) State.AimbotEnabled = v end })
+AimTab:CreateDropdown({ Name = "Aimbot Part", Options = { "Head", "Body" }, CurrentOption = { "Head" }, Callback = function(v) State.AimbotPart = type(v)=="table" and v[1] or v end })
+AimTab:CreateSlider({ Name = "Aimbot FOV", Range = { 30, 400 }, Increment = 5, CurrentValue = 140, Callback = function(v) State.AimbotFov = v end })
+local AimPlayerDrop = AimTab:CreateDropdown({ Name = "Aimbot Target Player", Options = getPlayerNames(), CurrentOption = { "All" }, Callback = function(v) State.AimbotTargetPlayer = type(v)=="table" and v[1] or v end })
+AimTab:CreateToggle({ Name = "Aimbot WallCheck", CurrentValue = true, Callback = function(v) State.AimbotWallCheck = v end })
+AimTab:CreateToggle({ Name = "Aimbot Dead Check", CurrentValue = true, Callback = function(v) State.AimbotDeadCheck = v end })
+
+AimTab:CreateToggle({ Name = "Silent Aim / Hit", CurrentValue = false, Callback = function(v) State.SilentEnabled = v end })
+AimTab:CreateToggle({ Name = "Auto-Hit in FOV (No Manual Fire)", CurrentValue = false, Callback = function(v) State.SilentAutoHit = v end })
+AimTab:CreateDropdown({ Name = "Silent Priority", Options = { "Bandit", "Player" }, CurrentOption = { "Bandit" }, Callback = function(v) State.SilentPriority = type(v)=="table" and v[1] or v end })
+AimTab:CreateDropdown({ Name = "Silent Part", Options = { "Head", "Body" }, CurrentOption = { "Head" }, Callback = function(v) State.SilentPart = type(v)=="table" and v[1] or v end })
+AimTab:CreateSlider({ Name = "Silent FOV", Range = { 30, 400 }, Increment = 5, CurrentValue = 160, Callback = function(v) State.SilentFov = v end })
+AimTab:CreateSlider({ Name = "Auto-Hit Rate (shots/s)", Range = { 1, 25 }, Increment = 1, CurrentValue = 12, Callback = function(v) State.SilentHitRate = v end })
+local SilentPlayerDrop = AimTab:CreateDropdown({ Name = "Silent Target Player", Options = getPlayerNames(), CurrentOption = { "All" }, Callback = function(v) State.SilentTargetPlayer = type(v)=="table" and v[1] or v end })
+AimTab:CreateToggle({ Name = "Silent WallCheck", CurrentValue = true, Callback = function(v) State.SilentWallCheck = v end })
+
+AimTab:CreateButton({
+    Name = "Refresh Player List",
+    Callback = function()
+        local names = getPlayerNames()
+        pcall(function() AimPlayerDrop:Refresh(names, true) end)
+        pcall(function() SilentPlayerDrop:Refresh(names, true) end)
+    end,
+})
+
+-- ModWeapon
+WepTab:CreateToggle({ Name = "No Recoil (Client)", CurrentValue = false, Callback = function(v) State.NoRecoil = v end })
+WepTab:CreateToggle({ Name = "No Spread (Client)", CurrentValue = false, Callback = function(v) State.NoSpread = v end })
+WepTab:CreateToggle({ Name = "Inf Ammo Attr (Local)", CurrentValue = false, Callback = function(v)
+    State.InfAmmoLocal = v
+    LocalPlayer:SetAttribute("InfAmmo", v or nil)
+end })
+WepTab:CreateSlider({ Name = "Fire Rate Mult (Local)", Range = { 1, 5 }, Increment = 0.25, CurrentValue = 1, Callback = function(v) State.FireRateMult = v end })
+WepTab:CreateSlider({ Name = "Damage Mult (Local)", Range = { 1, 5 }, Increment = 0.25, CurrentValue = 1, Callback = function(v) State.DamageMultLocal = v end })
+WepTab:CreateToggle({ Name = "Fast Reload Attr (Local)", CurrentValue = false, Callback = function(v) State.FastReloadLocal = v end })
+WepTab:CreateToggle({ Name = "Instant ProximityPrompt", CurrentValue = true, Callback = function(v) State.InstantPrompt = v end })
+
+-- Move & World
+MoveTab:CreateToggle({ Name = "Loop WalkSpeed", CurrentValue = false, Callback = function(v) State.LoopWalkSpeed = v end })
+MoveTab:CreateSlider({ Name = "WalkSpeed", Range = { 1, 100 }, Increment = 1, CurrentValue = 16, Callback = function(v) State.WalkSpeed = v end })
+MoveTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) State.Noclip = v end })
+MoveTab:CreateToggle({ Name = "Inf Jump", CurrentValue = false, Callback = function(v) State.InfJump = v end })
+MoveTab:CreateToggle({ Name = "CFly (Analog/Fixed)", CurrentValue = false, Callback = function(v) State.CFly = v if not v then stopCFly() end end })
+MoveTab:CreateSlider({ Name = "CFly Speed", Range = { 1, 55 }, Increment = 1, CurrentValue = 28, Callback = function(v) State.CFlySpeed = v end })
+MoveTab:CreateToggle({ Name = "No Fog", CurrentValue = false, Callback = function(v) if v then Lighting.FogEnd = 1e6 Lighting.FogStart = 1e6 end end })
+MoveTab:CreateToggle({ Name = "Name Hider (Roses)", CurrentValue = false, Callback = function(v)
+    State.HideNameRoses = v
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.DisplayName = v and "Roses" or LocalPlayer.DisplayName end
+end })
+
+-- Draggable Mini Toggle (Top-Right)
+local MiniGui = Instance.new("ScreenGui")
+MiniGui.Name = "RedroseHUB_TopToggle"
+MiniGui.ResetOnSpawn = false
+MiniGui.Parent = GuiParent
+
+local MiniBtn = Instance.new("TextButton")
+MiniBtn.Size = UDim2.fromOffset(78, 38)
+MiniBtn.Position = UDim2.new(1, -96, 0, 14)
+MiniBtn.BackgroundColor3 = Color3.fromRGB(30, 32, 40)
+MiniBtn.TextColor3 = Color3.new(1, 1, 1)
+MiniBtn.Font = Enum.Font.GothamBold
+MiniBtn.TextSize = 12
+MiniBtn.Text = "CFLY: OFF"
+MiniBtn.Active = true
+MiniBtn.Parent = MiniGui
+Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 10)
+
+local dragging, dragStart, startPos = false, nil, nil
+MiniBtn.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging, dragStart, startPos = true, i.Position, MiniBtn.Position
+    end
+end)
+UserInputService.InputChanged:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType.MouseMovement) then
+        local d = i.Position - dragStart
+        MiniBtn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+UserInputService.InputEnded:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType.MouseButton1) then
+        if dragStart and (i.Position - dragStart).Magnitude < 10 then
+            State.CFly = not State.CFly
+            MiniBtn.Text = State.CFly and "CFLY: ON" or "CFLY: OFF"
+            MiniBtn.BackgroundColor3 = State.CFly and Color3.fromRGB(185, 40, 80) or Color3.fromRGB(30, 32, 40)
+            if not State.CFly then stopCFly() end
+        end
+        dragging = false
+    end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+    if State.InfJump then
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end)
+
+-- Instant ProximityPrompt
+task.spawn(function()
+    while true do
+        task.wait(0.25)
+        if State.InstantPrompt then
+            for _, pr in ipairs(Workspace:GetDescendants()) do
+                if pr:IsA("ProximityPrompt") then pr.HoldDuration = 0 end
+            end
+        end
+    end
+end)
+
+-- ESP Loop
+task.spawn(function()
+    while true do
+        task.wait(0.35)
+        if not State.EspEnabled then clearEsp() continue end
+        local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if not root then continue end
+        local origin = root.Position
+        local seen = {}
+
+        local function add(id, inst, cat, name)
+            seen[id] = true
+            local p = inst:IsA("BasePart") and inst or (inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart", true))
+            local dist = p and math.floor((p.Position - origin).Magnitude) or 0
+            local t = {}
+            if State.EspName then table.insert(t, name) end
+            if State.EspDistance then table.insert(t, dist .. "m") end
+            drawEsp(id, inst, cat, table.concat(t, " | "))
+        end
+
+        local npcs = Workspace:FindFirstChild("NPCs")
+        if npcs then for _, m in ipairs(npcs:GetChildren()) do if select(1, isAlive(m)) then add("B_"..m:GetDebugId(), m, "Bandit", m.Name) end end end
+        for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character and select(1, isAlive(p.Character)) then add("P_"..p.UserId, p.Character, "Player", p.Name) end end
+        for _, fn in ipairs({ "DroppedGuns", "WeaponDebris" }) do local f = Workspace:FindFirstChild(fn) if f then for _, it in ipairs(f:GetChildren()) do add("D_"..it:GetDebugId(), it, "Drop", it.Name) end end end
+        local bags = Workspace:FindFirstChild("LootBags")
+        if bags then for _, b in ipairs(bags:GetChildren()) do add("L_"..b:GetDebugId(), b, b.Name:lower():find("container") and "Container" or "LootBag", b.Name) end end
+        local drops = Workspace:FindFirstChild("SupplyDrops")
+        if drops then for _, d in ipairs(drops:GetChildren()) do add("S_"..d:GetDebugId(), d, "SupplyDrop", d.Name) end end
+        local ad = Workspace:FindFirstChild("Airdrop") if ad then add("AD", ad, "SupplyDrop", "Airdrop") end
+        local dig = Workspace:FindFirstChild("Map") and Workspace.Map:FindFirstChild("DigSpots")
+        if dig then for _, g in ipairs(dig:GetChildren()) do add("G_"..g:GetDebugId(), g, "DigSpot", g.Name) end end
+
+        for k, v in pairs(Cache) do
+            if not seen[k] then
+                if v.Gui then v.Gui:Destroy() end
+                if v.HL then v.HL:Destroy() end
+                Cache[k] = nil
+            end
+        end
+    end
+end)
+
+-- Main Loops
+RunService.RenderStepped:Connect(function()
+    local vp = Camera.ViewportSize
+    local c = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+
+    AimFovFrame.Visible = State.AimbotEnabled
+    AimFovFrame.Position = UDim2.fromOffset(c.X, c.Y)
+    AimFovFrame.Size = UDim2.fromOffset(State.AimbotFov * 2, State.AimbotFov * 2)
+
+    SilentFovFrame.Visible = State.SilentEnabled
+    SilentFovFrame.Position = UDim2.fromOffset(c.X, c.Y)
+    SilentFovFrame.Size = UDim2.fromOffset(State.SilentFov * 2, State.SilentFov * 2)
+
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum and State.LoopWalkSpeed and hum.WalkSpeed ~= State.WalkSpeed then hum.WalkSpeed = State.WalkSpeed end
+    if char and State.Noclip then
+        for _, part in ipairs(char:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end
+    end
+
+    if State.NoRecoil then
+        pcall(function() Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, Camera.CFrame.Position + Camera.CFrame.LookVector) end)
+    end
+
+    -- Instant Aimbot Lock (no lerp)
+    if State.AimbotEnabled then
+        local pt = findTarget(State.AimbotFov, State.AimbotPart, "Bandit", State.AimbotWallCheck, State.AimbotDeadCheck, State.AimbotTargetPlayer)
+        if pt then
+            Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, pt.Position)
+        end
+    end
+
+    -- Silent Aim & Auto-Hit in FOV
+    if State.SilentEnabled then
+        local sPt, sModel = findTarget(State.SilentFov, State.SilentPart, State.SilentPriority, State.SilentWallCheck, true, State.SilentTargetPlayer)
+        CurrentSilent = (sPt and sModel) and { Part = sPt, Model = sModel } or nil
+        if State.SilentAutoHit and CurrentSilent then
+            local interval = 1 / math.max(State.SilentHitRate, 1)
+            if os.clock() - lastAutoHit >= interval then
+                lastAutoHit = os.clock()
+                sendSilentHit(CurrentSilent.Part)
+            end
+        end
+    else
+        CurrentSilent = nil
+    end
+end)
+
+RunService.Heartbeat:Connect(function()
+    if State.CFly then
+        stepCFly()
+    end
+    if State.FastReloadLocal and LocalPlayer.Character then
+        LocalPlayer.Character:SetAttribute("ReloadLen", 0.05)
+    end
+end)
