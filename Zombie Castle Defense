@@ -1,5 +1,5 @@
 -- 🥀RedroseHub | Zombie Castle Defense (PlaceId: 139613881315988)
--- Lightweight Version (Anti-Freeze / Anti-Lag Mobile) + Static FOV, Auto Hit & Fast Reload Anim
+-- Lightweight Version (Anti-Freeze / Anti-Lag Mobile) • CFly Fix + FireRate/NoRecoil + Wallcheck Hit
 
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -52,27 +52,15 @@ local State = {
 	FOVRadius = 150,
 	ShowFOVCircle = true,
 	PrioritizeBoss = true,
-	IgnoreLineOfSight = true,
+	WallCheck = true,
 
 	AutoShoot = false,
 	AutoShootOnlyWhenTarget = true,
 	AutoShootInterval = 0.08,
+	SendHitSignalInFOV = true,
+	HitSignalFallbackRemote = false,
 
-	AutoHitEnabled = false,
-	AutoHitPart = "Smart",
-	AutoHitFOV = 150,
-	AutoHitDelay = 0.12,
-	AutoHitUseRemoteFallback = false,
-
-	MultiRayBoost = true,
-	RaysPerShotBonus = 3,
-	WideRayRadius = true,
-	RayRadiusValue = 1.5,
-	FastReload = true,
-	ReloadAnimSpeed = 3.0,
-	InfAmmo = true,
 	NoRecoil = true,
-	NoSpread = true,
 	FastFireRate = true,
 	FireRateMultiplier = 2.5
 }
@@ -131,7 +119,7 @@ pcall(function()
 	WeaponConfig = require(ReplicatedStorage:WaitForChild("GameModules"):WaitForChild("WeaponConfig"))
 end)
 
--- Referensi remote Blaster (opsional, hanya dipakai jika fallback diaktifkan)
+-- Referensi remote Blaster (opsional)
 local ShootRemote = nil
 task.spawn(function()
 	pcall(function()
@@ -154,60 +142,17 @@ local OriginalLighting = {
 }
 
 local OriginalWeaponStats = {}
-local ReloadTrackSpeedCache = setmetatable({}, { __mode = "k" })
 local CachedAimTarget = nil
-local CachedAutoHitTargets = {}
 local LastTargetScan = 0
 local LastWeaponApply = 0
 local LastAutoShot = 0
-local LastAutoHit = 0
+local FlyAnchorPos = nil
+local SavedGravity = workspace.Gravity
 
 local function getHumanoid(char)
 	char = char or LocalPlayer.Character
 	return char and char:FindFirstChildOfClass("Humanoid")
 end
-
--- Percepat animasi reload pada Animator karakter (dengan reset saat OFF)
-local function applyFastReloadAnimations(enabled, speedMultiplier)
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local animator = hum and hum:FindFirstChildOfClass("Animator")
-	if not animator then return end
-
-	local targetSpeed = math.clamp(speedMultiplier or 3.0, 1.0, 8.0)
-
-	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-		local trackName = tostring(track.Name):lower()
-		if trackName:find("reload") then
-			pcall(function()
-				if ReloadTrackSpeedCache[track] == nil then
-					ReloadTrackSpeedCache[track] = track.Speed
-				end
-				track:AdjustSpeed(enabled and targetSpeed or (ReloadTrackSpeedCache[track] or 1))
-			end)
-		end
-	end
-end
-
-LocalPlayer.CharacterAdded:Connect(function(char)
-	table.clear(ReloadTrackSpeedCache)
-	local hum = char:WaitForChild("Humanoid", 5)
-	local animator = hum and hum:WaitForChild("Animator", 5)
-	if animator then
-		animator.AnimationPlayed:Connect(function(track)
-			if not State.FastReload then return end
-			local trackName = tostring(track.Name):lower()
-			if trackName:find("reload") then
-				pcall(function()
-					if ReloadTrackSpeedCache[track] == nil then
-						ReloadTrackSpeedCache[track] = track.Speed
-					end
-					track:AdjustSpeed(math.clamp(State.ReloadAnimSpeed or 3.0, 1.0, 8.0))
-				end)
-			end
-		end)
-	end
-end)
 
 -- Mini Toggle CFly di pojok kanan atas
 local MiniGui = Instance.new("ScreenGui")
@@ -228,17 +173,42 @@ MiniBtn.Text = "🥀 CFLY : OFF"
 MiniBtn.Parent = MiniGui
 Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 10)
 
-local function refreshCFlyVisual()
+local function syncFlyState(enabled)
+	State.CFly = enabled
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if enabled then
+		FlyAnchorPos = root and root.Position or FlyAnchorPos
+		workspace.Gravity = 0
+	else
+		FlyAnchorPos = nil
+		workspace.Gravity = SavedGravity
+		local hum = getHumanoid(char)
+		if hum then
+			hum.PlatformStand = false
+		end
+	end
 	MiniBtn.Text = State.CFly and "🥀 CFLY : ON" or "🥀 CFLY : OFF"
 	MiniBtn.BackgroundColor3 = State.CFly and Color3.fromRGB(175, 35, 80) or Color3.fromRGB(24, 24, 30)
 end
 
 MiniBtn.MouseButton1Click:Connect(function()
-	State.CFly = not State.CFly
-	refreshCFlyVisual()
+	syncFlyState(not State.CFly)
 end)
 
--- Static FOV Circle (ScreenGui + UIStroke agar ringan & stabil di mobile)
+LocalPlayer.CharacterAdded:Connect(function(char)
+	FlyAnchorPos = nil
+	if State.CFly then
+		task.wait(0.2)
+		local root = char:FindFirstChild("HumanoidRootPart")
+		FlyAnchorPos = root and root.Position or nil
+		workspace.Gravity = 0
+	else
+		workspace.Gravity = SavedGravity
+	end
+end)
+
+-- Static FOV Circle (ScreenGui + UIStroke)
 local FovGui = Instance.new("ScreenGui")
 FovGui.Name = "RedroseStaticFovGui"
 FovGui.ResetOnSpawn = false
@@ -254,9 +224,7 @@ FovRing.BackgroundTransparency = 1
 FovRing.Visible = false
 FovRing.Parent = FovGui
 
-local FovCorner = Instance.new("UICorner")
-FovCorner.CornerRadius = UDim.new(1, 0)
-FovCorner.Parent = FovRing
+Instance.new("UICorner", FovRing).CornerRadius = UDim.new(1, 0)
 
 local FovStroke = Instance.new("UIStroke")
 FovStroke.Thickness = 2
@@ -266,44 +234,46 @@ FovStroke.Parent = FovRing
 
 local function updateStaticFovCircle()
 	local cam = workspace.CurrentCamera
-	local active = State.ShowFOVCircle and (State.AimbotEnabled or State.AutoHitEnabled)
+	local active = State.ShowFOVCircle and (State.AimbotEnabled or State.AutoShoot)
 	FovRing.Visible = active
 	if not active or not cam then return end
 
-	local radius = State.AutoHitEnabled and State.AutoHitFOV or State.FOVRadius
-	local diameter = math.clamp(radius * 2, 24, math.min(cam.ViewportSize.X, cam.ViewportSize.Y))
+	local diameter = math.clamp(State.FOVRadius * 2, 24, math.min(cam.ViewportSize.X, cam.ViewportSize.Y))
 	FovRing.Size = UDim2.fromOffset(diameter, diameter)
 	FovRing.Position = UDim2.fromScale(0.5, 0.5)
-	FovStroke.Color = State.AutoHitEnabled and Color3.fromRGB(80, 235, 175) or Color3.fromRGB(255, 90, 140)
+	FovStroke.Color = State.AutoShoot and Color3.fromRGB(80, 235, 175) or Color3.fromRGB(255, 90, 140)
 end
 
--- Cek garis pandang ala TargetSelector (mengabaikan karakter pemain & RayExclude)
-local function hasLineOfSight(cam, targetPart, zombieModel)
-	if State.IgnoreLineOfSight then return true end
+-- Wallcheck: mengembalikan true jika tidak ada dinding/penghalang antara kamera/root dan zombie
+local function passesWallCheck(cam, targetPart, zombieModel)
+	if not State.WallCheck then return true end
 	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local origin = root and root.Position or cam.CFrame.Position
-	local delta = targetPart.Position - origin
+	local origin = cam and cam.CFrame.Position or (char and char:GetPivot().Position)
+	if not origin or not targetPart then return false end
 
+	local direction = targetPart.Position - origin
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.IgnoreWater = true
+
 	local filter = {}
 	if char then table.insert(filter, char) end
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr.Character then table.insert(filter, plr.Character) end
 	end
-	local tagged = CollectionService:GetTagged("RayExclude")
-	for _, inst in ipairs(tagged) do table.insert(filter, inst) end
+	for _, inst in ipairs(CollectionService:GetTagged("RayExclude")) do
+		table.insert(filter, inst)
+	end
 	params.FilterDescendantsInstances = filter
 
-	local hit = workspace:Raycast(origin, delta, params)
-	return hit == nil or (zombieModel and hit.Instance:IsDescendantOf(zombieModel))
+	local hit = workspace:Raycast(origin, direction, params)
+	if not hit then return true end
+	return zombieModel and hit.Instance:IsDescendantOf(zombieModel) or false
 end
 
-local function getPartByMode(model, mode)
+local function getAimPartFromModel(model)
 	if not model then return nil end
-	if mode == "Head" or mode == "Smart" then
+	if State.AimPart == "Head" then
 		local head = model:FindFirstChild("Head")
 		if head and head:IsA("BasePart") then return head end
 	end
@@ -313,47 +283,31 @@ local function getPartByMode(model, mode)
 		or model:FindFirstChild("Head")
 end
 
-local function scanZombiesInFOV(cam)
+local function scanBestZombieTarget(cam)
 	local zombiesFolder = workspace:FindFirstChild("Zombies")
-	if not zombiesFolder or not cam then return nil, {} end
+	if not zombiesFolder or not cam then return nil end
 
 	local vp = cam.ViewportSize
 	local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-	local bestAimPart = nil
+	local bestPart = nil
 	local bestScore = math.huge
-	local hitCandidates = {}
-
-	local aimRadius = State.FOVRadius
-	local hitRadius = State.AutoHitFOV
 
 	for _, obj in ipairs(zombiesFolder:GetChildren()) do
 		if obj:IsA("Model") then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
-			if hum and hum.Health > 0 then
-				local aimPart = getPartByMode(obj, State.AimPart)
-				local hitPart = getPartByMode(obj, State.AutoHitPart)
-				local refPart = aimPart or hitPart
-
-				if refPart then
-					local pos, onScreen = cam:WorldToViewportPoint(refPart.Position)
-					if onScreen and pos.Z > 0 then
-						local dist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
-						local bossBonus = (State.PrioritizeBoss and obj.Name == "Gravekeeper") and -10000 or 0
-
-						if dist <= aimRadius and aimPart and hasLineOfSight(cam, aimPart, obj) then
-							local score = dist + (pos.Z * 0.1) + bossBonus
-							if score < bestScore then
-								bestScore = score
-								bestAimPart = aimPart
-							end
+			local aimPart = getAimPartFromModel(obj)
+			if hum and hum.Health > 0 and aimPart then
+				local pos, onScreen = cam:WorldToViewportPoint(aimPart.Position)
+				if onScreen and pos.Z > 0 then
+					local dist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+					if dist <= State.FOVRadius and passesWallCheck(cam, aimPart, obj) then
+						local score = dist + (pos.Z * 0.1)
+						if State.PrioritizeBoss and obj.Name == "Gravekeeper" then
+							score = score - 10000
 						end
-
-						if dist <= hitRadius and hitPart and hasLineOfSight(cam, hitPart, obj) then
-							table.insert(hitCandidates, {
-								model = obj,
-								part = hitPart,
-								score = dist + (pos.Z * 0.1) + bossBonus
-							})
+						if score < bestScore then
+							bestScore = score
+							bestPart = aimPart
 						end
 					end
 				end
@@ -361,49 +315,29 @@ local function scanZombiesInFOV(cam)
 		end
 	end
 
-	table.sort(hitCandidates, function(a, b)
-		return a.score < b.score
-	end)
-
-	return bestAimPart, hitCandidates
+	return bestPart
 end
 
--- Terapkan mod senjata secara berkala (tiap 0.35s atau saat dipaksa)
+-- Mod senjata: hanya Fire Rate & No Recoil
 local function applyWeaponMods(force)
 	local now = os.clock()
 	if not force and (now - LastWeaponApply < 0.35) then return end
 	LastWeaponApply = now
 
 	if WeaponConfig and type(WeaponConfig.Weapons) == "table" then
-		local syncedFovDeg = math.clamp(math.floor(State.FOVRadius * 0.25), 15, 120)
 		for id, cfg in pairs(WeaponConfig.Weapons) do
 			if type(cfg) == "table" then
 				if not OriginalWeaponStats[id] then
 					OriginalWeaponStats[id] = {
-						RaysPerShot = cfg.RaysPerShot,
-						RayRadius = cfg.RayRadius,
 						RateOfFire = cfg.RateOfFire,
-						Spread = cfg.Spread,
 						RecoilMin = cfg.RecoilMin,
-						RecoilMax = cfg.RecoilMax,
-						ReloadTime = cfg.ReloadTime,
-						AimAssistFov = cfg.AimAssistFov,
-						AimAssistRange = cfg.AimAssistRange
+						RecoilMax = cfg.RecoilMax
 					}
 				end
 				local orig = OriginalWeaponStats[id]
 
-				if type(orig.RaysPerShot) == "number" then
-					cfg.RaysPerShot = State.MultiRayBoost and math.max(orig.RaysPerShot, State.RaysPerShotBonus) or orig.RaysPerShot
-				end
-				if type(orig.RayRadius) == "number" then
-					cfg.RayRadius = State.WideRayRadius and math.max(orig.RayRadius, State.RayRadiusValue) or orig.RayRadius
-				end
 				if type(orig.RateOfFire) == "number" then
 					cfg.RateOfFire = State.FastFireRate and (orig.RateOfFire * State.FireRateMultiplier) or orig.RateOfFire
-				end
-				if orig.Spread ~= nil then
-					cfg.Spread = State.NoSpread and 0 or orig.Spread
 				end
 				if State.NoRecoil then
 					cfg.RecoilMin = Vector2.zero
@@ -412,37 +346,40 @@ local function applyWeaponMods(force)
 					if orig.RecoilMin ~= nil then cfg.RecoilMin = orig.RecoilMin end
 					if orig.RecoilMax ~= nil then cfg.RecoilMax = orig.RecoilMax end
 				end
-				if type(orig.ReloadTime) == "number" then
-					cfg.ReloadTime = State.FastReload and math.max(0.1, orig.ReloadTime * 0.25) or orig.ReloadTime
-				end
-				if type(orig.AimAssistFov) == "number" then
-					cfg.AimAssistFov = State.AimbotEnabled and math.max(orig.AimAssistFov, syncedFovDeg) or orig.AimAssistFov
-				end
 			end
 		end
 	end
 
-	applyFastReloadAnimations(State.FastReload, State.ReloadAnimSpeed)
-
 	local char = LocalPlayer.Character
 	if char then
 		for _, tool in ipairs(char:GetChildren()) do
-			if tool:IsA("Tool") then
-				if State.InfAmmo then
-					local mag = tool:GetAttribute("magazineSize")
-					if type(mag) == "number" then
-						tool:SetAttribute("_ammo", mag)
-					end
-				end
-				if State.NoSpread then
-					tool:SetAttribute("spread", 0)
-				end
-				if State.NoRecoil then
-					tool:SetAttribute("recoilMin", Vector2.zero)
-					tool:SetAttribute("recoilMax", Vector2.zero)
-				end
+			if tool:IsA("Tool") and State.NoRecoil then
+				tool:SetAttribute("recoilMin", Vector2.zero)
+				tool:SetAttribute("recoilMax", Vector2.zero)
 			end
 		end
+	end
+end
+
+local function sendHitSignalToTarget(targetPart)
+	local char = LocalPlayer.Character
+	local hum = getHumanoid(char)
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	if not hum or hum.Health <= 0 or not targetPart or not targetPart.Parent then return end
+
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+	end
+
+	if State.HitSignalFallbackRemote and ShootRemote then
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			local origin = cam and cam.CFrame.Position or char:GetPivot().Position
+			local dir = (targetPart.Position - origin).Unit
+			ShootRemote:FireServer(origin, dir, targetPart)
+		end)
 	end
 end
 
@@ -459,43 +396,11 @@ local function tryAutoShoot(targetPart)
 	if not hum or hum.Health <= 0 or not tool then return end
 
 	LastAutoShot = now
-	pcall(function()
-		tool:Activate()
-	end)
-end
-
-local function tryAutoHit(candidates)
-	if not State.AutoHitEnabled then return end
-	if not candidates or #candidates == 0 then return end
-
-	local now = os.clock()
-	if now - LastAutoHit < State.AutoHitDelay then return end
-
-	local char = LocalPlayer.Character
-	local hum = getHumanoid(char)
-	if not hum or hum.Health <= 0 then return end
-
-	local primary = candidates[1]
-	if not primary or not primary.part or not primary.part.Parent then return end
-
-	local targetHum = primary.model and primary.model:FindFirstChildOfClass("Humanoid")
-	if not targetHum or targetHum.Health <= 0 then return end
-
-	LastAutoHit = now
-
-	local tool = char:FindFirstChildOfClass("Tool")
-	if tool then
+	if State.SendHitSignalInFOV and targetPart then
+		sendHitSignalToTarget(targetPart)
+	else
 		pcall(function()
 			tool:Activate()
-		end)
-	end
-
-	if State.AutoHitUseRemoteFallback and ShootRemote then
-		pcall(function()
-			local cam = workspace.CurrentCamera
-			local origin = cam and cam.CFrame.Position or char:GetPivot().Position
-			local dir = (primary.part.Position - origin).Unit
-			ShootRemote:FireServer(origin, dir, primary.part)
 		end)
 	end
 end
@@ -547,12 +452,10 @@ local MoveTab = Window:CreateTab("Movement", "move")
 local VisualTab = Window:CreateTab("Visuals", "sun")
 local SystemTab = Window:CreateTab("System", "settings")
 
-CombatTab:CreateSection("Aim Assist & Lock")
-
 CombatTab:CreateToggle({
 	Name = "Aimbot (Lock)",
 	CurrentValue = false,
-	Callback = function(v) State.AimbotEnabled = v; updateStaticFovCircle(); applyWeaponMods(true) end
+	Callback = function(v) State.AimbotEnabled = v; updateStaticFovCircle() end
 })
 
 CombatTab:CreateSlider({
@@ -574,12 +477,12 @@ CombatTab:CreateDropdown({
 })
 
 CombatTab:CreateSlider({
-	Name = "Aim FOV Radius",
+	Name = "FOV Radius",
 	Range = {30, 450},
 	Increment = 5,
 	Suffix = " px",
 	CurrentValue = 150,
-	Callback = function(v) State.FOVRadius = v; updateStaticFovCircle(); applyWeaponMods(true) end
+	Callback = function(v) State.FOVRadius = v; updateStaticFovCircle() end
 })
 
 CombatTab:CreateToggle({
@@ -589,9 +492,9 @@ CombatTab:CreateToggle({
 })
 
 CombatTab:CreateToggle({
-	Name = "Ignore Line of Sight (Raycast)",
+	Name = "Wallcheck (FOV & Auto Shoot)",
 	CurrentValue = true,
-	Callback = function(v) State.IgnoreLineOfSight = v end
+	Callback = function(v) State.WallCheck = v end
 })
 
 CombatTab:CreateToggle({
@@ -600,53 +503,10 @@ CombatTab:CreateToggle({
 	Callback = function(v) State.PrioritizeBoss = v end
 })
 
-CombatTab:CreateSection("Auto Hit (FOV Trigger)")
-
 CombatTab:CreateToggle({
-	Name = "Auto Hit (In FOV)",
+	Name = "Auto Shoot / FOV Hit Signal",
 	CurrentValue = false,
-	Callback = function(v) State.AutoHitEnabled = v; updateStaticFovCircle() end
-})
-
-CombatTab:CreateDropdown({
-	Name = "Auto Hit Target Part",
-	Options = {"Head", "Body", "Smart"},
-	CurrentOption = {"Smart"},
-	Callback = function(opt)
-		State.AutoHitPart = type(opt) == "table" and opt[1] or opt
-	end
-})
-
-CombatTab:CreateSlider({
-	Name = "Auto Hit FOV Size",
-	Range = {30, 450},
-	Increment = 5,
-	Suffix = " px",
-	CurrentValue = 150,
-	Callback = function(v) State.AutoHitFOV = v; updateStaticFovCircle() end
-})
-
-CombatTab:CreateSlider({
-	Name = "Auto Hit Delay",
-	Range = {0.04, 1.0},
-	Increment = 0.02,
-	Suffix = " s",
-	CurrentValue = 0.12,
-	Callback = function(v) State.AutoHitDelay = v end
-})
-
-CombatTab:CreateToggle({
-	Name = "Blaster Shoot Fallback",
-	CurrentValue = false,
-	Callback = function(v) State.AutoHitUseRemoteFallback = v end
-})
-
-CombatTab:CreateSection("Auto Shoot")
-
-CombatTab:CreateToggle({
-	Name = "Auto Shoot",
-	CurrentValue = false,
-	Callback = function(v) State.AutoShoot = v end
+	Callback = function(v) State.AutoShoot = v; updateStaticFovCircle() end
 })
 
 CombatTab:CreateToggle({
@@ -655,34 +515,16 @@ CombatTab:CreateToggle({
 	Callback = function(v) State.AutoShootOnlyWhenTarget = v end
 })
 
-WeaponTab:CreateToggle({
-	Name = "Multi-Ray Boost",
+CombatTab:CreateToggle({
+	Name = "Send Hit Signal To Target Part",
 	CurrentValue = true,
-	Callback = function(v) State.MultiRayBoost = v; applyWeaponMods(true) end
+	Callback = function(v) State.SendHitSignalInFOV = v end
 })
 
-WeaponTab:CreateSlider({
-	Name = "Rays Per Shot",
-	Range = {1, 10},
-	Increment = 1,
-	Suffix = " Rays",
-	CurrentValue = 3,
-	Callback = function(v) State.RaysPerShotBonus = v; applyWeaponMods(true) end
-})
-
-WeaponTab:CreateToggle({
-	Name = "Wide Ray Radius",
-	CurrentValue = true,
-	Callback = function(v) State.WideRayRadius = v; applyWeaponMods(true) end
-})
-
-WeaponTab:CreateSlider({
-	Name = "Ray Radius Size",
-	Range = {0.2, 5},
-	Increment = 0.1,
-	Suffix = " Studs",
-	CurrentValue = 1.5,
-	Callback = function(v) State.RayRadiusValue = v; applyWeaponMods(true) end
+CombatTab:CreateToggle({
+	Name = "Blaster Shoot Fallback",
+	CurrentValue = false,
+	Callback = function(v) State.HitSignalFallbackRemote = v end
 })
 
 WeaponTab:CreateToggle({
@@ -701,36 +543,9 @@ WeaponTab:CreateSlider({
 })
 
 WeaponTab:CreateToggle({
-	Name = "Fast Reload",
-	CurrentValue = true,
-	Callback = function(v) State.FastReload = v; applyWeaponMods(true) end
-})
-
-WeaponTab:CreateSlider({
-	Name = "Reload Anim Speed",
-	Range = {1.0, 8.0},
-	Increment = 0.5,
-	Suffix = "x",
-	CurrentValue = 3.0,
-	Callback = function(v) State.ReloadAnimSpeed = v; applyFastReloadAnimations(State.FastReload, v) end
-})
-
-WeaponTab:CreateToggle({
-	Name = "Inf Ammo",
-	CurrentValue = true,
-	Callback = function(v) State.InfAmmo = v; applyWeaponMods(true) end
-})
-
-WeaponTab:CreateToggle({
 	Name = "No Recoil",
 	CurrentValue = true,
 	Callback = function(v) State.NoRecoil = v; applyWeaponMods(true) end
-})
-
-WeaponTab:CreateToggle({
-	Name = "No Spread",
-	CurrentValue = true,
-	Callback = function(v) State.NoSpread = v; applyWeaponMods(true) end
 })
 
 MoveTab:CreateToggle({
@@ -757,7 +572,7 @@ MoveTab:CreateSlider({
 MoveTab:CreateToggle({
 	Name = "CFly",
 	CurrentValue = false,
-	Callback = function(v) State.CFly = v; refreshCFlyVisual() end
+	Callback = function(v) syncFlyState(v) end
 })
 
 MoveTab:CreateSlider({
@@ -838,6 +653,10 @@ RunService.RenderStepped:Connect(function(dt)
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
 
+		if not FlyAnchorPos then
+			FlyAnchorPos = root.Position
+		end
+
 		local moveDir = hum.MoveDirection
 		local flyDir = Vector3.zero
 		if moveDir.Magnitude > 0.05 then
@@ -851,30 +670,29 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 		end
 
-		local nextPos = root.Position + (flyDir * State.FlySpeed * dt)
-		root.CFrame = CFrame.lookAt(nextPos, nextPos + cam.CFrame.LookVector)
-	elseif hum and hum.PlatformStand and not State.CFly then
-		hum.PlatformStand = false
+		FlyAnchorPos = FlyAnchorPos + (flyDir * State.FlySpeed * dt)
+		root.CFrame = CFrame.lookAt(FlyAnchorPos, FlyAnchorPos + cam.CFrame.LookVector)
+	elseif FlyAnchorPos ~= nil and not State.CFly then
+		syncFlyState(false)
 	end
 
-	if State.InfAmmo or State.FastReload or State.NoRecoil or State.NoSpread or State.FastFireRate or State.MultiRayBoost or State.WideRayRadius or State.AimbotEnabled then
+	if State.NoRecoil or State.FastFireRate then
 		applyWeaponMods(false)
 	end
 
 	updateStaticFovCircle()
 
 	local now = os.clock()
-	local needsScan = State.AimbotEnabled or State.AutoShoot or State.AutoShootOnlyWhenTarget or State.AutoHitEnabled
-	if cam and needsScan then
+	if cam and (State.AimbotEnabled or State.AutoShoot or State.AutoShootOnlyWhenTarget) then
 		if now - LastTargetScan >= 0.12 then
 			LastTargetScan = now
-			CachedAimTarget, CachedAutoHitTargets = scanZombiesInFOV(cam)
+			CachedAimTarget = scanBestZombieTarget(cam)
 		end
 
 		if CachedAimTarget then
 			local model = CachedAimTarget.Parent
 			local tHum = model and model:FindFirstChildOfClass("Humanoid")
-			if not model or not tHum or tHum.Health <= 0 then
+			if not model or not tHum or tHum.Health <= 0 or not passesWallCheck(cam, CachedAimTarget, model) then
 				CachedAimTarget = nil
 			end
 		end
@@ -889,11 +707,9 @@ RunService.RenderStepped:Connect(function(dt)
 			end
 		end
 
-		tryAutoHit(CachedAutoHitTargets)
 		tryAutoShoot(CachedAimTarget)
 	else
 		CachedAimTarget = nil
-		CachedAutoHitTargets = {}
 		tryAutoShoot(nil)
 	end
 end)
