@@ -1,4 +1,4 @@
--- RedroseHUB | Aimbot & AutoFarm Player Suite (Rayfield UI)
+-- RedroseHUB | Full Aimbot & AutoFarm Player Suite (Rayfield UI)
 -- Attribution: RedroseHUB / RedroseGG
 
 local Players = game:GetService("Players")
@@ -8,8 +8,14 @@ local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
-local Camera = Workspace.CurrentCamera
-local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local okRayfield, Rayfield = pcall(function()
+    return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+end)
+if not okRayfield or not Rayfield then
+    warn("[RedroseHUB] Gagal memuat Rayfield UI.")
+    return
+end
 
 local State = {
     -- ESP
@@ -42,7 +48,16 @@ local Colors = {
     DigSpot = Color3.fromRGB(80, 235, 130),
 }
 
-local GuiParent = gethui and gethui() or LocalPlayer:WaitForChild("PlayerGui")
+local GuiParent = nil
+pcall(function()
+    if gethui then
+        GuiParent = gethui()
+    end
+end)
+if not GuiParent then
+    GuiParent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
 local EspFolder = Instance.new("Folder")
 EspFolder.Name = "RedroseHUB_ESP"
 EspFolder.Parent = GuiParent
@@ -60,13 +75,16 @@ AimFovFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 AimFovFrame.BackgroundTransparency = 1
 AimFovFrame.Visible = false
 AimFovFrame.Parent = FovGui
-Instance.new("UICner", AimFovFrame)
-local fovCorner = AimFovFrame:FindFirstChildOfClass("UICorner") or Instance.new("UICorner", AimFovFrame)
+
+local fovCorner = Instance.new("UICorner")
 fovCorner.CornerRadius = UDim.new(1, 0)
-local fovStroke = Instance.new("UIStroke", AimFovFrame)
+fovCorner.Parent = AimFovFrame
+
+local fovStroke = Instance.new("UIStroke")
 fovStroke.Color = Color3.fromRGB(255, 80, 80)
 fovStroke.Thickness = 1.6
 fovStroke.Transparency = 0.2
+fovStroke.Parent = AimFovFrame
 
 local function isAlive(model)
     local hum = model and model:FindFirstChildOfClass("Humanoid")
@@ -98,9 +116,11 @@ local function hasLineOfSight(fromPos, part, ignoreModel)
 end
 
 local function findAimbotTarget()
-    local vp = Camera.ViewportSize
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local vp = cam.ViewportSize
     local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-    local camPos = Camera.CFrame.Position
+    local camPos = cam.CFrame.Position
     local bestPart, bestDist = nil, State.AimbotFov
 
     if State.AimbotTargetPlayer and State.AimbotTargetPlayer ~= "All" then
@@ -108,10 +128,10 @@ local function findAimbotTarget()
         local m = targetPlr and targetPlr.Character
         if m then
             local alive = select(1, isAlive(m))
-            if not State.AimbotDeadCheck or alive then
+            if (not State.AimbotDeadCheck) or alive then
                 local pt = getPart(m, State.AimbotPart)
                 if pt then
-                    local sp, onScreen = Camera:WorldToViewportPoint(pt.Position)
+                    local sp, onScreen = cam:WorldToViewportPoint(pt.Position)
                     if onScreen and sp.Z > 0 then
                         local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
                         if d <= State.AimbotFov and (not State.AimbotWallCheck or hasLineOfSight(camPos, pt, m)) then
@@ -135,15 +155,18 @@ local function findAimbotTarget()
 
     for _, m in ipairs(candidates) do
         local alive = select(1, isAlive(m))
-        if State.AimbotDeadCheck and not alive then continue end
-        local pt = getPart(m, State.AimbotPart)
-        if not pt then continue end
-        local sp, onScreen = Camera:WorldToViewportPoint(pt.Position)
-        if not onScreen or sp.Z <= 0 then continue end
-        local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-        if d <= bestDist and (not State.AimbotWallCheck or hasLineOfSight(camPos, pt, m)) then
-            bestDist = d
-            bestPart = pt
+        if (not State.AimbotDeadCheck) or alive then
+            local pt = getPart(m, State.AimbotPart)
+            if pt then
+                local sp, onScreen = cam:WorldToViewportPoint(pt.Position)
+                if onScreen and sp.Z > 0 then
+                    local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                    if d <= bestDist and (not State.AimbotWallCheck or hasLineOfSight(camPos, pt, m)) then
+                        bestDist = d
+                        bestPart = pt
+                    end
+                end
+            end
         end
     end
     return bestPart
@@ -170,15 +193,16 @@ end
 -- CFly (Smooth Analog/Mobile)
 local flyBV, flyGyro
 local function stopCFly()
-    if flyBV then flyBV:Destroy() flyBV = nil end
-    if flyGyro then flyGyro:Destroy() flyGyro = nil end
+    if flyBV then pcall(function() flyBV:Destroy() end) flyBV = nil end
+    if flyGyro then pcall(function() flyGyro:Destroy() end) flyGyro = nil end
 end
 
 local function stepCFly()
+    local cam = Workspace.CurrentCamera
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not (root and hum) then return end
+    if not (cam and root and hum) then return end
 
     if not flyBV or not flyBV.Parent then
         flyBV = Instance.new("BodyVelocity")
@@ -194,7 +218,7 @@ local function stepCFly()
     end
 
     local move = hum.MoveDirection
-    local camCF = Camera.CFrame
+    local camCF = cam.CFrame
     local vel = Vector3.zero
     if move.Magnitude > 0.05 then
         local dir = (camCF.LookVector * move:Dot(camCF.LookVector)) + (camCF.RightVector * move:Dot(camCF.RightVector))
@@ -224,8 +248,8 @@ local function computeFarmCFrame(targetRoot, dt)
         local aboveOffset = math.max(dist, 3) + math.abs(h)
         local pos = targetRoot.Position + Vector3.new(0, aboveOffset, 0)
         return CFrame.lookAt(pos, targetRoot.Position)
-    else -- Orbit
-        orbitAngle += math.rad(State.AutoFarmOrbitSpeed * 36) * dt
+    else
+        orbitAngle = orbitAngle + math.rad(State.AutoFarmOrbitSpeed * 36) * dt
         local offset = Vector3.new(math.cos(orbitAngle) * dist, h, math.sin(orbitAngle) * dist)
         local pos = targetRoot.Position + offset
         return CFrame.lookAt(pos, targetRoot.Position)
@@ -236,8 +260,8 @@ end
 local Cache = {}
 local function clearEsp()
     for k, v in pairs(Cache) do
-        if v.Gui then v.Gui:Destroy() end
-        if v.HL then v.HL:Destroy() end
+        if v.Gui then pcall(function() v.Gui:Destroy() end) end
+        if v.HL then pcall(function() v.HL:Destroy() end) end
         Cache[k] = nil
     end
 end
@@ -246,8 +270,8 @@ local function drawEsp(id, target, cat, text)
     if not State.EspEnabled or not State.EspFilter[cat] or not target or not target.Parent then
         local old = Cache[id]
         if old then
-            if old.Gui then old.Gui:Destroy() end
-            if old.HL then old.HL:Destroy() end
+            if old.Gui then pcall(function() old.Gui:Destroy() end) end
+            if old.HL then pcall(function() old.HL:Destroy() end) end
             Cache[id] = nil
         end
         return
@@ -277,7 +301,10 @@ local function drawEsp(id, target, cat, text)
         end
         entry.Gui.Adornee = anchor
         local lbl = entry.Gui:FindFirstChild("T")
-        if lbl then lbl.Text = text lbl.TextColor3 = col end
+        if lbl then
+            lbl.Text = text
+            lbl.TextColor3 = col
+        end
     end
 
     if State.EspChams and (target:IsA("Model") or target:IsA("BasePart")) then
@@ -311,11 +338,83 @@ local MoveTab = Window:CreateTab("Move & World", 4483362458)
 local initialOthers = getOtherPlayerNames()
 State.AutoFarmTarget = initialOthers[1] or ""
 
+-- Floating Mini Toggles (FARM + CFLY)
+local MiniGui = Instance.new("ScreenGui")
+MiniGui.Name = "RedroseHUB_TopToggle"
+MiniGui.ResetOnSpawn = false
+MiniGui.Parent = GuiParent
+
+local function makeMiniBtn(name, text, posOffsetX)
+    local btn = Instance.new("TextButton")
+    btn.Name = name
+    btn.Size = UDim2.fromOffset(86, 36)
+    btn.Position = UDim2.new(1, posOffsetX, 0, 14)
+    btn.BackgroundColor3 = Color3.fromRGB(30, 32, 40)
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.Text = text
+    btn.Active = true
+    btn.Parent = MiniGui
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
+    return btn
+end
+
+local FarmMiniBtn = makeMiniBtn("FarmMini", "FARM: OFF", -196)
+local FlyMiniBtn  = makeMiniBtn("FlyMini",  "CFLY: OFF", -102)
+
+local function syncFarmBtn()
+    FarmMiniBtn.Text = State.AutoFarmEnabled and "FARM: ON" or "FARM: OFF"
+    FarmMiniBtn.BackgroundColor3 = State.AutoFarmEnabled and Color3.fromRGB(185, 40, 80) or Color3.fromRGB(30, 32, 40)
+end
+
+local function syncFlyBtn()
+    FlyMiniBtn.Text = State.CFly and "CFLY: ON" or "CFLY: OFF"
+    FlyMiniBtn.BackgroundColor3 = State.CFly and Color3.fromRGB(45, 130, 210) or Color3.fromRGB(30, 32, 40)
+end
+
+local function attachDragToggle(btn, onToggle)
+    local dragging, dragStart, startPos = false, nil, nil
+    btn.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging, dragStart, startPos = true, i.Position, btn.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType.MouseMovement) then
+            local d = i.Position - dragStart
+            btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType.MouseButton1) then
+            if dragStart and (i.Position - dragStart).Magnitude < 10 then
+                onToggle()
+            end
+            dragging = false
+        end
+    end)
+end
+
+attachDragToggle(FarmMiniBtn, function()
+    State.AutoFarmEnabled = not State.AutoFarmEnabled
+    syncFarmBtn()
+end)
+
+attachDragToggle(FlyMiniBtn, function()
+    State.CFly = not State.CFly
+    if not State.CFly then stopCFly() end
+    syncFlyBtn()
+end)
+
 -- AutoFarm Player UI
 FarmTab:CreateToggle({
     Name = "AutoFarm Player (TP + Lock Head Camera)",
     CurrentValue = false,
-    Callback = function(v) State.AutoFarmEnabled = v end,
+    Callback = function(v)
+        State.AutoFarmEnabled = v
+        syncFarmBtn()
+    end,
 })
 
 local FarmPlayerDrop = FarmTab:CreateDropdown({
@@ -324,7 +423,7 @@ local FarmPlayerDrop = FarmTab:CreateDropdown({
     CurrentOption = { initialOthers[1] or "None" },
     Callback = function(v)
         local selected = type(v) == "table" and v[1] or v
-        State.AutoFarmTarget = selected ~= "None" and selected or ""
+        State.AutoFarmTarget = (selected and selected ~= "None") and selected or ""
     end,
 })
 
@@ -335,35 +434,10 @@ FarmTab:CreateDropdown({
     Callback = function(v) State.AutoFarmMode = type(v) == "table" and v[1] or v end,
 })
 
-FarmTab:CreateSlider({
-    Name = "Distance",
-    Range = { 1, 35 },
-    Increment = 1,
-    CurrentValue = 6,
-    Callback = function(v) State.AutoFarmDistance = v end,
-})
-
-FarmTab:CreateSlider({
-    Name = "Height",
-    Range = { -20, 25 },
-    Increment = 1,
-    CurrentValue = 0,
-    Callback = function(v) State.AutoFarmHeight = v end,
-})
-
-FarmTab:CreateSlider({
-    Name = "Orbit Speed",
-    Range = { 1, 40 },
-    Increment = 1,
-    CurrentValue = 7,
-    Callback = function(v) State.AutoFarmOrbitSpeed = v end,
-})
-
-FarmTab:CreateToggle({
-    Name = "Skip Dead Target",
-    CurrentValue = true,
-    Callback = function(v) State.AutoFarmDeadCheck = v end,
-})
+FarmTab:CreateSlider({ Name = "Distance", Range = { 1, 35 }, Increment = 1, CurrentValue = 6, Callback = function(v) State.AutoFarmDistance = v end })
+FarmTab:CreateSlider({ Name = "Height", Range = { -20, 25 }, Increment = 1, CurrentValue = 0, Callback = function(v) State.AutoFarmHeight = v end })
+FarmTab:CreateSlider({ Name = "Orbit Speed", Range = { 1, 40 }, Increment = 1, CurrentValue = 7, Callback = function(v) State.AutoFarmOrbitSpeed = v end })
+FarmTab:CreateToggle({ Name = "Skip Dead Target", CurrentValue = true, Callback = function(v) State.AutoFarmDeadCheck = v end })
 
 -- Aimbot UI
 AimTab:CreateToggle({ Name = "Aimbot (Instant Lock)", CurrentValue = false, Callback = function(v) State.AimbotEnabled = v end })
@@ -386,7 +460,7 @@ local function refreshPlayerDropdowns()
     State.AutoFarmTarget = nextFarmTarget
 
     pcall(function()
-        FarmPlayerDrop:Refresh(farmOpts, true)
+        FarmPlayerDrop:Refresh(farmOpts)
         FarmPlayerDrop:Set({ nextFarmTarget ~= "" and nextFarmTarget or "None" })
     end)
 
@@ -395,7 +469,7 @@ local function refreshPlayerDropdowns()
     State.AimbotTargetPlayer = nextAimTarget
 
     pcall(function()
-        AimPlayerDrop:Refresh(aimOpts, true)
+        AimPlayerDrop:Refresh(aimOpts)
         AimPlayerDrop:Set({ nextAimTarget })
     end)
 end
@@ -406,12 +480,8 @@ Players.PlayerAdded:Connect(function()
 end)
 
 Players.PlayerRemoving:Connect(function(plr)
-    if plr.Name == State.AutoFarmTarget then
-        State.AutoFarmTarget = ""
-    end
-    if plr.Name == State.AimbotTargetPlayer then
-        State.AimbotTargetPlayer = "All"
-    end
+    if plr.Name == State.AutoFarmTarget then State.AutoFarmTarget = "" end
+    if plr.Name == State.AimbotTargetPlayer then State.AimbotTargetPlayer = "All" end
     task.wait(0.05)
     refreshPlayerDropdowns()
 end)
@@ -429,56 +499,25 @@ MoveTab:CreateToggle({ Name = "Loop WalkSpeed", CurrentValue = false, Callback =
 MoveTab:CreateSlider({ Name = "WalkSpeed", Range = { 1, 100 }, Increment = 1, CurrentValue = 16, Callback = function(v) State.WalkSpeed = v end })
 MoveTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) State.Noclip = v end })
 MoveTab:CreateToggle({ Name = "Inf Jump", CurrentValue = false, Callback = function(v) State.InfJump = v end })
-MoveTab:CreateToggle({ Name = "CFly (Analog/Fixed)", CurrentValue = false, Callback = function(v) State.CFly = v if not v then stopCFly() end end })
+MoveTab:CreateToggle({
+    Name = "CFly (Analog/Fixed)",
+    CurrentValue = false,
+    Callback = function(v)
+        State.CFly = v
+        if not v then stopCFly() end
+        syncFlyBtn()
+    end,
+})
 MoveTab:CreateSlider({ Name = "CFly Speed", Range = { 1, 55 }, Increment = 1, CurrentValue = 28, Callback = function(v) State.CFlySpeed = v end })
 MoveTab:CreateToggle({ Name = "Instant ProximityPrompt", CurrentValue = true, Callback = function(v) State.InstantPrompt = v end })
-MoveTab:CreateToggle({ Name = "No Fog", CurrentValue = false, Callback = function(v) if v then Lighting.FogEnd = 1e6 Lighting.FogStart = 1e6 end end })
+MoveTab:CreateToggle({ Name = "No Fog", CurrentValue = false, Callback = function(v)
+    if v then Lighting.FogEnd = 1e6 Lighting.FogStart = 1e6 end
+end })
 MoveTab:CreateToggle({ Name = "Name Hider (Roses)", CurrentValue = false, Callback = function(v)
     State.HideNameRoses = v
     local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
     if hum then hum.DisplayName = v and "Roses" or LocalPlayer.DisplayName end
 end })
-
--- Draggable Mini Toggle (Top-Right)
-local MiniGui = Instance.new("ScreenGui")
-MiniGui.Name = "RedroseHUB_TopToggle"
-MiniGui.ResetOnSpawn = false
-MiniGui.Parent = GuiParent
-
-local MiniBtn = Instance.new("TextButton")
-MiniBtn.Size = UDim2.fromOffset(88, 38)
-MiniBtn.Position = UDim2.new(1, -106, 0, 14)
-MiniBtn.BackgroundColor3 = Color3.fromRGB(30, 32, 40)
-MiniBtn.TextColor3 = Color3.new(1, 1, 1)
-MiniBtn.Font = Enum.Font.GothamBold
-MiniBtn.TextSize = 11
-MiniBtn.Text = "FARM: OFF"
-MiniBtn.Active = true
-MiniBtn.Parent = MiniGui
-Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 10)
-
-local dragging, dragStart, startPos = false, nil, nil
-MiniBtn.InputBegan:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
-        dragging, dragStart, startPos = true, i.Position, MiniBtn.Position
-    end
-end)
-UserInputService.InputChanged:Connect(function(i)
-    if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType.MouseMovement) then
-        local d = i.Position - dragStart
-        MiniBtn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-    end
-end)
-UserInputService.InputEnded:Connect(function(i)
-    if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType.MouseButton1) then
-        if dragStart and (i.Position - dragStart).Magnitude < 10 then
-            State.AutoFarmEnabled = not State.AutoFarmEnabled
-            MiniBtn.Text = State.AutoFarmEnabled and "FARM: ON" or "FARM: OFF"
-            MiniBtn.BackgroundColor3 = State.AutoFarmEnabled and Color3.fromRGB(185, 40, 80) or Color3.fromRGB(30, 32, 40)
-        end
-        dragging = false
-    end
-end)
 
 UserInputService.JumpRequest:Connect(function()
     if State.InfJump then
@@ -503,47 +542,102 @@ end)
 task.spawn(function()
     while true do
         task.wait(0.35)
-        if not State.EspEnabled then clearEsp() continue end
-        local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-        if not root then continue end
-        local origin = root.Position
-        local seen = {}
+        if State.EspEnabled then
+            local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if root then
+                local origin = root.Position
+                local seen = {}
 
-        local function add(id, inst, cat, name)
-            seen[id] = true
-            local p = inst:IsA("BasePart") and inst or (inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart", true))
-            local dist = p and math.floor((p.Position - origin).Magnitude) or 0
-            local t = {}
-            if State.EspName then table.insert(t, name) end
-            if State.EspDistance then table.insert(t, dist .. "m") end
-            drawEsp(id, inst, cat, table.concat(t, " | "))
-        end
+                local function add(id, inst, cat, name)
+                    seen[id] = true
+                    local p = inst:IsA("BasePart") and inst or (inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart", true))
+                    local dist = p and math.floor((p.Position - origin).Magnitude) or 0
+                    local t = {}
+                    if State.EspName then table.insert(t, name) end
+                    if State.EspDistance then table.insert(t, dist .. "m") end
+                    drawEsp(id, inst, cat, table.concat(t, " | "))
+                end
 
-        local npcs = Workspace:FindFirstChild("NPCs")
-        if npcs then for _, m in ipairs(npcs:GetChildren()) do if select(1, isAlive(m)) then add("B_"..m:GetDebugId(), m, "Bandit", m.Name) end end end
-        for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character and select(1, isAlive(p.Character)) then add("P_"..p.UserId, p.Character, "Player", p.Name) end end
-        for _, fn in ipairs({ "DroppedGuns", "WeaponDebris" }) do local f = Workspace:FindFirstChild(fn) if f then for _, it in ipairs(f:GetChildren()) do add("D_"..it:GetDebugId(), it, "Drop", it.Name) end end end
-        local bags = Workspace:FindFirstChild("LootBags")
-        if bags then for _, b in ipairs(bags:GetChildren()) do add("L_"..b:GetDebugId(), b, b.Name:lower():find("container") and "Container" or "LootBag", b.Name) end end
-        local drops = Workspace:FindFirstChild("SupplyDrops")
-        if drops then for _, d in ipairs(drops:GetChildren()) do add("S_"..d:GetDebugId(), d, "SupplyDrop", d.Name) end end
-        local ad = Workspace:FindFirstChild("Airdrop") if ad then add("AD", ad, "SupplyDrop", "Airdrop") end
-        local dig = Workspace:FindFirstChild("Map") and Workspace.Map:FindFirstChild("DigSpots")
-        if dig then for _, g in ipairs(dig:GetChildren()) do add("G_"..g:GetDebugId(), g, "DigSpot", g.Name) end end
+                local npcs = Workspace:FindFirstChild("NPCs")
+                if npcs then
+                    for _, m in ipairs(npcs:GetChildren()) do
+                        if select(1, isAlive(m)) then add("B_" .. m:GetDebugId(), m, "Bandit", m.Name) end
+                    end
+                end
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer and p.Character and select(1, isAlive(p.Character)) then
+                        add("P_" .. p.UserId, p.Character, "Player", p.Name)
+                    end
+                end
+                for _, fn in ipairs({ "DroppedGuns", "WeaponDebris" }) do
+                    local f = Workspace:FindFirstChild(fn)
+                    if f then
+                        for _, it in ipairs(f:GetChildren()) do add("D_" .. it:GetDebugId(), it, "Drop", it.Name) end
+                    end
+                end
+                local bags = Workspace:FindFirstChild("LootBags")
+                if bags then
+                    for _, b in ipairs(bags:GetChildren()) do
+                        add("L_" .. b:GetDebugId(), b, b.Name:lower():find("container") and "Container" or "LootBag", b.Name)
+                    end
+                end
+                local drops = Workspace:FindFirstChild("SupplyDrops")
+                if drops then
+                    for _, d in ipairs(drops:GetChildren()) do add("S_" .. d:GetDebugId(), d, "SupplyDrop", d.Name) end
+                end
+                local ad = Workspace:FindFirstChild("Airdrop")
+                if ad then add("AD", ad, "SupplyDrop", "Airdrop") end
+                local dig = Workspace:FindFirstChild("Map") and Workspace.Map:FindFirstChild("DigSpots")
+                if dig then
+                    for _, g in ipairs(dig:GetChildren()) do add("G_" .. g:GetDebugId(), g, "DigSpot", g.Name) end
+                end
 
-        for k, v in pairs(Cache) do
-            if not seen[k] then
-                if v.Gui then v.Gui:Destroy() end
-                if v.HL then v.HL:Destroy() end
-                Cache[k] = nil
+                for k, v in pairs(Cache) do
+                    if not seen[k] then
+                        if v.Gui then pcall(function() v.Gui:Destroy() end) end
+                        if v.HL then pcall(function() v.HL:Destroy() end) end
+                        Cache[k] = nil
+                    end
+                end
             end
+        else
+            clearEsp()
         end
     end
 end)
 
--- Main Render Loop (Camera Lock for AutoFarm + Aimbot)
-RunService.RenderStepped:Connect(function(dt)
-    local vp = Camera.ViewportSize
+-- Third-Person Camera Lock (Anti First-Person saat pegang senjata)
+local BIND_NAME = "RedroseHUB_CamLock"
+local thirdPersonOffset = Vector3.new(1.5, 3.2, 11)
+local savedMinZoom, savedMaxZoom, savedMode, zoomSaved = nil, nil, nil, false
+
+local function forceThirdPersonZoom(enable)
+    if enable then
+        if not zoomSaved then
+            savedMinZoom = LocalPlayer.CameraMinZoomDistance
+            savedMaxZoom = LocalPlayer.CameraMaxZoomDistance
+            savedMode = LocalPlayer.CameraMode
+            zoomSaved = true
+        end
+        pcall(function()
+            LocalPlayer.CameraMode = Enum.CameraMode.Classic
+            LocalPlayer.CameraMinZoomDistance = 8
+            LocalPlayer.CameraMaxZoomDistance = math.max(savedMaxZoom or 18, 18)
+        end)
+    elseif zoomSaved then
+        pcall(function()
+            if savedMinZoom then LocalPlayer.CameraMinZoomDistance = savedMinZoom end
+            if savedMaxZoom then LocalPlayer.CameraMaxZoomDistance = savedMaxZoom end
+            if savedMode then LocalPlayer.CameraMode = savedMode end
+        end)
+        zoomSaved = false
+    end
+end
+
+local function stepCameraAndAim(dt)
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local vp = cam.ViewportSize
     local c = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 
     AimFovFrame.Visible = State.AimbotEnabled
@@ -552,43 +646,71 @@ RunService.RenderStepped:Connect(function(dt)
 
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
     if hum and State.LoopWalkSpeed and hum.WalkSpeed ~= State.WalkSpeed then hum.WalkSpeed = State.WalkSpeed end
     if char and State.Noclip then
-        for _, part in ipairs(char:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then part.CanCollide = false end
+        end
     end
 
-    local farmLockedHead = false
-    if State.AutoFarmEnabled and State.AutoFarmTarget ~= "" then
+    local lockTargetHead = nil
+    if State.AutoFarmEnabled and State.AutoFarmTarget ~= "" and root then
         local targetPlr = Players:FindFirstChild(State.AutoFarmTarget)
         local tChar = targetPlr and targetPlr.Character
         local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
         local tHead = getPart(tChar, "Head")
         local alive = select(1, isAlive(tChar))
 
-        if tRoot and tHead and (not State.AutoFarmDeadCheck or alive) then
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-            if root then
-                local farmCF = computeFarmCFrame(tRoot, dt)
-                root.AssemblyLinearVelocity = Vector3.zero
-                root.CFrame = CFrame.lookAt(farmCF.Position, tHead.Position)
-            end
-            Camera.CameraType = Enum.CameraType.Scriptable
-            Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, tHead.Position)
-            farmLockedHead = true
+        if tRoot and tHead and ((not State.AutoFarmDeadCheck) or alive) then
+            local farmCF = computeFarmCFrame(tRoot, dt)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.CFrame = CFrame.lookAt(farmCF.Position, tHead.Position)
+            lockTargetHead = tHead
         end
     end
 
-    if not farmLockedHead and Camera.CameraType == Enum.CameraType.Scriptable then
-        Camera.CameraType = Enum.CameraType.Custom
+    if lockTargetHead and root then
+        forceThirdPersonZoom(true)
+
+        local origin = root.Position + Vector3.new(0, 1.8, 0)
+        local desiredPos = root.Position
+            + (root.CFrame.RightVector * thirdPersonOffset.X)
+            + Vector3.new(0, thirdPersonOffset.Y, 0)
+            - (root.CFrame.LookVector * thirdPersonOffset.Z)
+
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = { char, lockTargetHead.Parent, EspFolder }
+        local hit = Workspace:Raycast(origin, desiredPos - origin, params)
+        local finalPos = hit and (hit.Position + hit.Normal * 0.7) or desiredPos
+
+        cam.CameraType = Enum.CameraType.Scriptable
+        cam.CFrame = CFrame.lookAt(finalPos, lockTargetHead.Position)
+        return
     end
 
-    if not farmLockedHead and State.AimbotEnabled then
+    forceThirdPersonZoom(false)
+    if cam.CameraType == Enum.CameraType.Scriptable then
+        cam.CameraType = Enum.CameraType.Custom
+    end
+
+    if State.AimbotEnabled then
         local pt = findAimbotTarget()
         if pt then
-            Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, pt.Position)
+            cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pt.Position)
         end
     end
+end
+
+local boundOk = pcall(function()
+    RunService:UnbindFromRenderStep(BIND_NAME)
+    RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 1, stepCameraAndAim)
 end)
+
+if not boundOk then
+    RunService.RenderStepped:Connect(stepCameraAndAim)
+end
 
 RunService.Heartbeat:Connect(function()
     if State.CFly then
