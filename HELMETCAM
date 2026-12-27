@@ -1,0 +1,339 @@
+--[[
+	RedroseHub — Model ESP & Insta-Look Aimbot (WindUI)
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = workspace
+
+local LocalPlayer = Players.LocalPlayer
+
+local function getCamera()
+	return Workspace.CurrentCamera
+end
+
+local WindUI
+do
+	local urls = {
+		"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+		"https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+	}
+	for _, url in ipairs(urls) do
+		local ok, lib = pcall(function()
+			return loadstring(game:HttpGet(url))()
+		end)
+		if ok and type(lib) == "table" and lib.CreateWindow then
+			WindUI = lib
+			break
+		end
+	end
+end
+
+if not WindUI then
+	warn("[RedroseHub] WindUI gagal dimuat.")
+	return
+end
+
+local Window = WindUI:CreateWindow({
+	Title = "RedroseHub",
+	Icon = "crosshair",
+	Author = "RedroseHub",
+	Folder = "RedroseHub_ModelAim",
+	Size = UDim2.fromOffset(520, 390),
+	Theme = "Dark",
+})
+
+local Config = {
+	EspEnabled = true,
+	Chams = true,
+	Distance = true,
+	TeamCheck = false,
+	MaxDistance = 2000,
+	ChamsColor = Color3.fromRGB(255, 85, 115),
+	OutlineColor = Color3.fromRGB(255, 255, 255),
+
+	AimEnabled = false,
+	AimPart = "Head",
+	FOV = 220,
+	ShowFOV = true,
+	VisibleCheck = false,
+	AimKey = Enum.UserInputType.MouseButton2, -- Klik kanan (PC) atau toggle di UI
+	ToggleHoldMode = false, -- true = tahan tombol, false = toggle / pakai UI
+}
+
+local AimActive = false
+local EspCache = {}
+
+local function isIgnoredModel(model)
+	if not model:IsA("Model") then return true end
+	if LocalPlayer.Character and model == LocalPlayer.Character then return true end
+	if model:IsDescendantOf(Workspace:FindFirstChild("__R6Port") or Instance.new("Folder")) then return true end
+	if model.Name:find("Viewmodel", 1, true) or model.Name:find("Ref_R6", 1, true) then return true end
+	if model:FindFirstChild("WeaponRig") and not model:FindFirstChild("Humanoid") then return true end
+	return false
+end
+
+local function getTeamColor(model)
+	local armband = model:FindFirstChild("TeamArmband")
+	if armband then
+		if armband:IsA("BasePart") then
+			return armband.Color
+		end
+		local part = armband:FindFirstChildWhichIsA("BasePart", true)
+		if part then return part.Color end
+	end
+	return Config.ChamsColor
+end
+
+local function isTeammate(model)
+	if not Config.TeamCheck then return false end
+	local myChar = LocalPlayer.Character
+	if not myChar then return false end
+	local myBand = myChar:FindFirstChild("TeamArmband")
+	local theirBand = model:FindFirstChild("TeamArmband")
+	if myBand and theirBand then
+		local p1 = myBand:IsA("BasePart") and myBand or myBand:FindFirstChildWhichIsA("BasePart", true)
+		local p2 = theirBand:IsA("BasePart") and theirBand or theirBand:FindFirstChildWhichIsA("BasePart", true)
+		if p1 and p2 then
+			return p1.Color == p2.Color
+		end
+	end
+	return false
+end
+
+local function clearEsp(model)
+	local entry = EspCache[model]
+	if not entry then return end
+	if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
+	if entry.Billboard then pcall(function() entry.Billboard:Destroy() end) end
+	EspCache[model] = nil
+end
+
+local function clearAllEsp()
+	for model in pairs(EspCache) do
+		clearEsp(model)
+	end
+end
+
+local function getValidModels()
+	local list = {}
+	local cam = getCamera()
+	local rootSelf = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local origin = rootSelf and rootSelf.Position or (cam and cam.CFrame.Position) or Vector3.zero
+
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if not isIgnoredModel(obj) then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			local hrp = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Torso")
+			if hum and hrp and hum.Health > 0 and not isTeammate(obj) then
+				local dist = (hrp.Position - origin).Magnitude
+				if dist <= Config.MaxDistance then
+					table.insert(list, {
+						model = obj,
+						hum = hum,
+						hrp = hrp,
+						head = obj:FindFirstChild("Head"),
+						dist = dist,
+					})
+				end
+			end
+		end
+	end
+	return list
+end
+
+local function isVisible(origin, targetPos, targetModel)
+	if not Config.VisibleCheck then return true end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = {}
+	if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+	local port = Workspace:FindFirstChild("__R6Port")
+	if port then table.insert(ignore, port) end
+	params.FilterDescendantsInstances = ignore
+	local result = Workspace:Raycast(origin, targetPos - origin, params)
+	if not result then return true end
+	return result.Instance:IsDescendantOf(targetModel)
+end
+
+local function getBestTarget()
+	local cam = getCamera()
+	if not cam then return nil end
+	local viewport = cam.ViewportSize
+	local center = Config.ToggleHoldMode and UserInputService:GetMouseLocation() or Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+
+	local bestPart = nil
+	local bestDist = Config.FOV
+
+	for _, item in ipairs(getValidModels()) do
+		local part = (Config.AimPart == "Head" and item.head) or item.hrp
+		if part then
+			local screenPos, onScreen = cam:WorldToViewportPoint(part.Position)
+			if onScreen and screenPos.Z > 0 then
+				local d = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+				if d < bestDist and isVisible(cam.CFrame.Position, part.Position, item.model) then
+					bestDist = d
+					bestPart = part
+				end
+			end
+		end
+	end
+
+	return bestPart
+end
+
+-- FOV Circle (Drawing)
+local fovCircle
+pcall(function()
+	if Drawing then
+		fovCircle = Drawing.new("Circle")
+		fovCircle.Thickness = 1.5
+		fovCircle.NumSides = 72
+		fovCircle.Filled = false
+		fovCircle.Transparency = 0.85
+		fovCircle.Color = Color3.fromRGB(255, 120, 150)
+	end
+end)
+
+-- Input handling (Insta-Look)
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.UserInputType == Config.AimKey then
+		if Config.ToggleHoldMode then
+			AimActive = true
+		else
+			AimActive = not AimActive
+		end
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Config.AimKey and Config.ToggleHoldMode then
+		AimActive = false
+	end
+end)
+
+-- Main Loop: ESP + Insta-Look tanpa delay
+RunService.RenderStepped:Connect(function()
+	local cam = getCamera()
+
+	-- Update FOV Circle
+	if fovCircle and cam then
+		local vp = cam.ViewportSize
+		local pos = Config.ToggleHoldMode and UserInputService:GetMouseLocation() or Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+		fovCircle.Position = pos
+		fovCircle.Radius = Config.FOV
+		fovCircle.Visible = Config.AimEnabled and Config.ShowFOV
+	end
+
+	-- Update Model ESP
+	if not Config.EspEnabled then
+		if next(EspCache) then clearAllEsp() end
+	else
+		local activeModels = {}
+		local items = getValidModels()
+
+		for _, item in ipairs(items) do
+			local model = item.model
+			activeModels[model] = true
+
+			local entry = EspCache[model]
+			if not entry then
+				entry = {}
+				EspCache[model] = entry
+			end
+
+			local color = getTeamColor(model)
+
+			-- Chams
+			if Config.Chams then
+				if not entry.Highlight or not entry.Highlight.Parent then
+					local hl = Instance.new("Highlight")
+					hl.Name = "RedroseChams"
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.FillTransparency = 0.45
+					hl.OutlineTransparency = 0
+					hl.Adornee = model
+					hl.Parent = model
+					entry.Highlight = hl
+				end
+				entry.Highlight.FillColor = color
+				entry.Highlight.OutlineColor = Config.OutlineColor
+			elseif entry.Highlight then
+				entry.Highlight:Destroy()
+				entry.Highlight = nil
+			end
+
+			-- Distance Billboard
+			if Config.Distance then
+				if not entry.Billboard or not entry.Billboard.Parent then
+					local bg = Instance.new("BillboardGui")
+					bg.Name = "RedroseDist"
+					bg.Adornee = item.head or item.hrp
+					bg.Size = UDim2.fromOffset(110, 26)
+					bg.StudsOffset = Vector3.new(0, 2.8, 0)
+					bg.AlwaysOnTop = true
+					bg.Parent = model
+
+					local lbl = Instance.new("TextLabel")
+					lbl.Size = UDim2.fromScale(1, 1)
+					lbl.BackgroundTransparency = 1
+					lbl.Font = Enum.Font.GothamBold
+					lbl.TextSize = 13
+					lbl.TextStrokeTransparency = 0.2
+					lbl.Parent = bg
+
+					entry.Billboard = bg
+					entry.Label = lbl
+				end
+				if entry.Label then
+					entry.Label.TextColor3 = color
+					entry.Label.Text = string.format("%.0f m | %d HP", item.dist, math.floor(item.hum.Health))
+				end
+			elseif entry.Billboard then
+				entry.Billboard:Destroy()
+				entry.Billboard = nil
+				entry.Label = nil
+			end
+		end
+
+		for model in pairs(EspCache) do
+			if not activeModels[model] then
+				clearEsp(model)
+			end
+		end
+	end
+
+	-- Aimbot Insta-Look (0 delay)
+	if Config.AimEnabled and AimActive and cam then
+		local target = getBestTarget()
+		if target then
+			cam.CFrame = CFrame.lookAt(cam.CFrame.Position, target.Position)
+		end
+	end
+end)
+
+-- WindUI Tabs
+local TabESP = Window:Tab({ Title = "ESP", Icon = "eye" })
+TabESP:Toggle({ Title = "Enable Model ESP", Value = Config.EspEnabled, Callback = function(v) Config.EspEnabled = v end })
+TabESP:Toggle({ Title = "Chams", Value = Config.Chams, Callback = function(v) Config.Chams = v end })
+TabESP:Toggle({ Title = "Distance & HP", Value = Config.Distance, Callback = function(v) Config.Distance = v end })
+TabESP:Toggle({ Title = "Team Check (Armband)", Value = Config.TeamCheck, Callback = function(v) Config.TeamCheck = v end })
+TabESP:Slider({ Title = "Max Distance", Value = { Min = 200, Max = 5000, Default = Config.MaxDistance }, Callback = function(v) Config.MaxDistance = v end })
+TabESP:Colorpicker({ Title = "Fallback Chams Color", Default = Config.ChamsColor, Callback = function(c) Config.ChamsColor = c end })
+TabESP:Colorpicker({ Title = "Outline Color", Default = Config.OutlineColor, Callback = function(c) Config.OutlineColor = c end })
+
+local TabAim = Window:Tab({ Title = "Aimbot", Icon = "crosshair" })
+TabAim:Toggle({ Title = "Enable Insta-Look Aimbot", Value = Config.AimEnabled, Callback = function(v) Config.AimEnabled = v end })
+TabAim:Toggle({ Title = "Active Lock (Quick Toggle)", Value = AimActive, Callback = function(v) AimActive = v end })
+TabAim:Dropdown({ Title = "Aim Part", Values = { "Head", "HumanoidRootPart" }, Value = Config.AimPart, Callback = function(v) Config.AimPart = tostring(v) end })
+TabAim:Toggle({ Title = "Visible Check", Value = Config.VisibleCheck, Callback = function(v) Config.VisibleCheck = v end })
+TabAim:Toggle({ Title = "Show FOV", Value = Config.ShowFOV, Callback = function(v) Config.ShowFOV = v end })
+TabAim:Slider({ Title = "FOV Radius", Value = { Min = 40, Max = 600, Default = Config.FOV }, Callback = function(v) Config.FOV = v end })
+
+WindUI:Notify({
+	Title = "RedroseHub",
+	Content = "Model ESP & Insta-Look siap (Klik Kanan / Quick Toggle untuk lock).",
+	Duration = 3,
+})
