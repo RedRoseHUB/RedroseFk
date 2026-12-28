@@ -1,0 +1,685 @@
+-- RedroseHUB | WindUI Edition (Clean: No AutoKill, No ModWeapon, +Bring Loot 1-1000)
+-- Catatan (ID/EN): Bring Loot hanya menarik objek yang unanchored / bisa digerakkan secara lokal.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local CoreGui = game:GetService("CoreGui")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+-- Bersihkan sisa GUI lama jika re-execute
+pcall(function()
+	local pg = LocalPlayer:WaitForChild("PlayerGui")
+	for _, name in ipairs({ "RedroseHUB_MobileBtn", "RR_LootEspGui", "RR_FovGui" }) do
+		local old = pg:FindFirstChild(name)
+		if old then old:Destroy() end
+	end
+end)
+
+-- ================= CONFIG =================
+local Config = {
+	EspLoot = false,
+	LootMaxDist = 250,
+	EspMutant = false,
+	MutantMaxDist = 260,
+	AutoLoot = false,
+	BringLoot = false,
+	BringRadius = 150, -- 1 - 1000 studs
+	Aimbot = false,
+	AimPart = "Head", -- Head | HumanoidRootPart | Torso
+	AimSmooth = 0.25,
+	FovEnabled = true,
+	FovRadius = 110,
+	LoopWalkSpeed = true,
+	WalkSpeed = 30, -- 10 - 80, default 30
+	NoFog = false,
+	AntiLag = false,
+}
+
+local RarityColor = {
+	Common = Color3.fromRGB(195, 200, 205),
+	Uncommon = Color3.fromRGB(85, 215, 115),
+	Rare = Color3.fromRGB(70, 155, 255),
+	Epic = Color3.fromRGB(185, 95, 255),
+	Legendary = Color3.fromRGB(255, 175, 45),
+	Exclusive = Color3.fromRGB(255, 75, 145),
+}
+
+local function getEspParent()
+	local ok, res = pcall(function()
+		return gethui and gethui() or CoreGui
+	end)
+	if ok and res then
+		local test = Instance.new("Folder")
+		local canUse = pcall(function()
+			test.Parent = res
+			test:Destroy()
+		end)
+		if canUse then return res end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local EspContainer = Instance.new("Folder")
+EspContainer.Name = "RR_EspContainer"
+EspContainer.Parent = getEspParent()
+
+-- ================= WINDUI LOADER =================
+local WindUI
+pcall(function()
+	WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+end)
+
+local function attachWindSlider(tab, title, minV, maxV, stepV, defaultV, callback)
+	if not tab then return nil end
+	local ok, control = pcall(function()
+		if type(tab.Slider) == "function" then
+			return tab:Slider({
+				Title = title,
+				Desc = "Drag / Tap",
+				Step = stepV or 1,
+				Value = {
+					Min = minV,
+					Max = maxV,
+					Default = defaultV,
+				},
+				Callback = function(v)
+					local num = type(v) == "table" and (v.Value or v.Default or v[1]) or v
+					if type(num) == "number" then
+						callback(math.clamp(num, minV, maxV))
+					end
+				end,
+			})
+		elseif type(tab.AddSlider) == "function" then
+			return tab:AddSlider({
+				Name = title,
+				Min = minV,
+				Max = maxV,
+				Default = defaultV,
+				Callback = function(v)
+					if type(v) == "number" then
+						callback(math.clamp(v, minV, maxV))
+					end
+				end,
+			})
+		end
+	end)
+	return ok and control or nil
+end
+
+local function attachWindToggle(tab, title, defaultV, callback)
+	if not tab then return nil end
+	local ok, control = pcall(function()
+		if type(tab.Toggle) == "function" then
+			return tab:Toggle({
+				Title = title,
+				Default = defaultV,
+				Value = defaultV,
+				Callback = callback,
+			})
+		elseif type(tab.AddToggle) == "function" then
+			return tab:AddToggle({
+				Name = title,
+				Default = defaultV,
+				Callback = callback,
+			})
+		end
+	end)
+	return ok and control or nil
+end
+
+-- ================= LOOT HELPERS =================
+local lootRarityMap = {}
+do
+	local lootItems = ReplicatedStorage:FindFirstChild("Loot")
+	lootItems = lootItems and lootItems:FindFirstChild("Items")
+	if lootItems then
+		for _, tierFolder in ipairs(lootItems:GetChildren()) do
+			for _, item in ipairs(tierFolder:GetChildren()) do
+				lootRarityMap[string.lower(item.Name)] = tierFolder.Name
+			end
+		end
+	end
+end
+
+local function getLootRarity(inst)
+	local attr = inst:GetAttribute("Rarity") or inst:GetAttribute("Tier") or inst:GetAttribute("LootTier")
+	if type(attr) == "string" then
+		for tier in pairs(RarityColor) do
+			if string.lower(tier) == string.lower(attr) then
+				return tier
+			end
+		end
+	end
+	local mapped = lootRarityMap[string.lower(inst.Name)]
+	if mapped then return mapped end
+	local lower = string.lower(inst.Name)
+	for tier in pairs(RarityColor) do
+		if string.find(lower, string.lower(tier)) then
+			return tier
+		end
+	end
+	return "Common"
+end
+
+local function getAdorneeAndPos(inst)
+	if inst:IsA("Model") then
+		local root = inst:FindFirstChild("Root")
+			or inst.PrimaryPart
+			or inst:FindFirstChild("HumanoidRootPart")
+			or inst:FindFirstChildWhichIsA("BasePart", true)
+		if root then
+			return root, root.Position
+		end
+		local ok, cf = pcall(function() return inst:GetPivot() end)
+		if ok and cf then return inst, cf.Position end
+	elseif inst:IsA("BasePart") then
+		return inst, inst.Position
+	end
+	return nil, nil
+end
+
+local function collectLootCandidates()
+	local list, seen = {}, {}
+	local function add(inst)
+		if not inst or seen[inst] then return end
+		if inst:IsA("Model") or inst:IsA("BasePart") then
+			if inst.Name == "PenNoAura" then return end
+			local adornee, pos = getAdorneeAndPos(inst)
+			if adornee and pos then
+				seen[inst] = true
+				table.insert(list, { inst = inst, adornee = adornee, pos = pos })
+			end
+		end
+	end
+
+	local penPile = Workspace:FindFirstChild("PenPile")
+	if penPile then
+		for _, child in ipairs(penPile:GetChildren()) do
+			add(child)
+		end
+	end
+
+	local lootFx = Workspace:FindFirstChild("LootAuraFx")
+	if lootFx then
+		for _, child in ipairs(lootFx:GetChildren()) do
+			if child.Name ~= "PenNoAura" then
+				add(child)
+			end
+		end
+	end
+
+	for _, child in ipairs(Workspace:GetChildren()) do
+		if child ~= penPile and child ~= lootFx and child.Name ~= "Mutants" then
+			if lootRarityMap[string.lower(child.Name)] or child:GetAttribute("Rarity") or child:GetAttribute("Tier") or child:GetAttribute("Loot") then
+				add(child)
+			end
+		end
+	end
+
+	return list
+end
+
+-- ================= ESP LOOT & ESP MUTANT =================
+local lootVisuals = {}
+local function clearLootVisuals()
+	for obj, pack in pairs(lootVisuals) do
+		if pack.gui then pack.gui:Destroy() end
+		if pack.hl then pack.hl:Destroy() end
+		lootVisuals[obj] = nil
+	end
+end
+
+local function updateLootEsp()
+	if not Config.EspLoot then
+		clearLootVisuals()
+		return
+	end
+
+	local camPos = Camera.CFrame.Position
+	local candidates = collectLootCandidates()
+	local seen = {}
+
+	for _, entry in ipairs(candidates) do
+		local item = entry.inst
+		local dist = (entry.pos - camPos).Magnitude
+		if dist <= Config.LootMaxDist then
+			seen[item] = true
+			local tier = getLootRarity(item)
+			local col = RarityColor[tier] or RarityColor.Common
+
+			local pack = lootVisuals[item]
+			if not pack then
+				local hl = Instance.new("Highlight")
+				hl.Name = "RR_LootHL"
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.FillTransparency = 0.72
+				hl.OutlineTransparency = 0.15
+				hl.FillColor = col
+				hl.OutlineColor = col
+				hl.Adornee = item
+				hl.Parent = EspContainer
+
+				local bg = Instance.new("BillboardGui")
+				bg.Name = "RR_LootTag"
+				bg.AlwaysOnTop = true
+				bg.MaxDistance = Config.LootMaxDist
+				bg.Size = UDim2.fromOffset(102, 17)
+				bg.StudsOffset = Vector3.new(0, 1.4, 0)
+				bg.Adornee = entry.adornee
+				bg.Parent = EspContainer
+
+				local lbl = Instance.new("TextLabel")
+				lbl.Size = UDim2.fromScale(1, 1)
+				lbl.BackgroundTransparency = 0.55
+				lbl.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+				lbl.Font = Enum.Font.GothamMedium
+				lbl.TextSize = 8
+				lbl.TextStrokeTransparency = 0.4
+				lbl.TextColor3 = col
+				lbl.TextTruncate = Enum.TextTruncate.AtEnd
+				lbl.Parent = bg
+				Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 3)
+
+				pack = { hl = hl, gui = bg, lbl = lbl }
+				lootVisuals[item] = pack
+			end
+
+			pack.hl.Adornee = item
+			pack.hl.FillColor = col
+			pack.hl.OutlineColor = col
+			pack.gui.Adornee = entry.adornee
+			pack.gui.MaxDistance = Config.LootMaxDist
+			pack.lbl.TextColor3 = col
+			pack.lbl.Text = string.format("[%s] %s %.0fm", tier, item.Name, dist)
+		end
+	end
+
+	for obj, pack in pairs(lootVisuals) do
+		if not seen[obj] or not obj.Parent then
+			if pack.gui then pack.gui:Destroy() end
+			if pack.hl then pack.hl:Destroy() end
+			lootVisuals[obj] = nil
+		end
+	end
+end
+
+local mutantHighlights = {}
+local function clearMutantEsp()
+	for m, hl in pairs(mutantHighlights) do
+		if hl then hl:Destroy() end
+		mutantHighlights[m] = nil
+	end
+end
+
+local function updateMutantEsp()
+	local mutants = Workspace:FindFirstChild("Mutants")
+	if not Config.EspMutant or not mutants then
+		clearMutantEsp()
+		return
+	end
+	local camPos = Camera.CFrame.Position
+	local seen = {}
+
+	for _, m in ipairs(mutants:GetChildren()) do
+		local hum = m:FindFirstChildOfClass("Humanoid")
+		local hrp = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart")
+		if hum and hum.Health > 0 and hrp and (hrp.Position - camPos).Magnitude <= Config.MutantMaxDist then
+			seen[m] = true
+			local hl = mutantHighlights[m]
+			if not hl then
+				hl = Instance.new("Highlight")
+				hl.Name = "RR_MutantHL"
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.FillColor = Color3.fromRGB(255, 65, 65)
+				hl.OutlineColor = Color3.fromRGB(255, 190, 190)
+				hl.FillTransparency = 0.55
+				hl.OutlineTransparency = 0.05
+				hl.Adornee = m
+				hl.Parent = EspContainer
+				mutantHighlights[m] = hl
+			end
+		end
+	end
+
+	for m, hl in pairs(mutantHighlights) do
+		if not seen[m] or not m.Parent then
+			if hl then hl:Destroy() end
+			mutantHighlights[m] = nil
+		end
+	end
+end
+
+-- ================= AUTO LOOT & BRING LOOT (1-1000 STUDS) =================
+task.spawn(function()
+	while true do
+		task.wait(0.35)
+		if Config.AutoLoot then
+			local char = LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				for _, desc in ipairs(Workspace:GetDescendants()) do
+					if desc:IsA("ProximityPrompt") and desc.Enabled then
+						local p = desc.Parent
+						local pos = p and (p:IsA("BasePart") and p.Position or (p:IsA("Model") and p:GetPivot().Position))
+						if pos and (pos - hrp.Position).Magnitude <= (desc.MaxActivationDistance + 6) then
+							pcall(function() fireproximityprompt(desc) end)
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(0.25)
+		if Config.BringLoot then
+			local char = LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				local targetPos = hrp.CFrame * CFrame.new(0, 0, -5)
+				local candidates = collectLootCandidates()
+				local idx = 0
+				for _, entry in ipairs(candidates) do
+					local dist = (entry.pos - hrp.Position).Magnitude
+					if dist <= Config.BringRadius then
+						idx += 1
+						local offset = Vector3.new(((idx % 3) - 1) * 1.8, 0.5, math.floor(idx / 3) * 1.2)
+						local goalCf = CFrame.new(targetPos.Position + offset)
+						pcall(function()
+							if entry.inst:IsA("Model") then
+								local root = entry.inst:FindFirstChild("Root") or entry.inst.PrimaryPart
+								if root and not root.Anchored then
+									root.AssemblyLinearVelocity = Vector3.zero
+									root.AssemblyAngularVelocity = Vector3.zero
+									entry.inst:PivotTo(goalCf)
+								end
+							elseif entry.inst:IsA("BasePart") and not entry.inst.Anchored then
+								entry.inst.AssemblyLinearVelocity = Vector3.zero
+								entry.inst.AssemblyAngularVelocity = Vector3.zero
+								entry.inst.CFrame = goalCf
+							end
+						end)
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- ================= FOV CIRCLE (STATIC) & AIMBOT =================
+local fovGui = Instance.new("ScreenGui")
+fovGui.Name = "RR_FovGui"
+fovGui.IgnoreGuiInset = true
+fovGui.ResetOnSpawn = false
+fovGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local fovCircle = Instance.new("Frame")
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.BackgroundTransparency = 1
+fovCircle.Parent = fovGui
+Instance.new("UICorner", fovCircle).CornerRadius = UDim.new(1, 0)
+local fovStroke = Instance.new("UIStroke", fovCircle)
+fovStroke.Color = Color3.fromRGB(255, 130, 175)
+fovStroke.Thickness = 1.5
+
+local function getAimTargetPart(mutant)
+	if Config.AimPart == "HumanoidRootPart" then
+		return mutant:FindFirstChild("HumanoidRootPart") or mutant:FindFirstChild("Head")
+	elseif Config.AimPart == "Torso" then
+		return mutant:FindFirstChild("Torso") or mutant:FindFirstChild("UpperTorso") or mutant:FindFirstChild("HumanoidRootPart")
+	end
+	return mutant:FindFirstChild("Head") or mutant:FindFirstChild("HumanoidRootPart")
+end
+
+-- ================= NOFOG & ANTILAG =================
+local savedFog = {
+	FogEnd = Lighting.FogEnd,
+	FogStart = Lighting.FogStart,
+}
+
+local function applyNoFog(state)
+	if state then
+		Lighting.FogStart = 1e6
+		Lighting.FogEnd = 1e6
+		for _, v in ipairs(Lighting:GetChildren()) do
+			if v:IsA("Atmosphere") then
+				v:SetAttribute("_RR_Density", v.Density)
+				v.Density = 0
+			end
+		end
+	else
+		Lighting.FogStart = savedFog.FogStart
+		Lighting.FogEnd = savedFog.FogEnd
+		for _, v in ipairs(Lighting:GetChildren()) do
+			if v:IsA("Atmosphere") and v:GetAttribute("_RR_Density") then
+				v.Density = v:GetAttribute("_RR_Density")
+			end
+		end
+	end
+end
+
+local function applyAntiLag(state)
+	if not state then return end
+	pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+	for _, v in ipairs(Workspace:GetDescendants()) do
+		if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then
+			v.Enabled = false
+		elseif v:IsA("BasePart") then
+			v.CastShadow = false
+		end
+	end
+end
+
+-- ================= MAIN LOOP =================
+local lastEspTick = 0
+RunService.RenderStepped:Connect(function()
+	Camera = Workspace.CurrentCamera
+	if not Camera then return end
+
+	local vp = Camera.ViewportSize
+	local center = Vector2.new(vp.X / 2, vp.Y / 2)
+
+	fovCircle.Visible = Config.FovEnabled and Config.Aimbot
+	fovCircle.Position = UDim2.fromOffset(center.X, center.Y)
+	fovCircle.Size = UDim2.fromOffset(Config.FovRadius * 2, Config.FovRadius * 2)
+
+	if Config.LoopWalkSpeed then
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.WalkSpeed ~= Config.WalkSpeed then
+			hum.WalkSpeed = Config.WalkSpeed
+		end
+	end
+
+	if Config.Aimbot then
+		local mutants = Workspace:FindFirstChild("Mutants")
+		local bestPart, bestDist = nil, Config.FovRadius
+		if mutants then
+			for _, m in ipairs(mutants:GetChildren()) do
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				local part = getAimTargetPart(m)
+				if hum and hum.Health > 0 and part then
+					local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+					if onScreen and screenPos.Z > 0 then
+						local d = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+						if d <= bestDist then
+							bestDist = d
+							bestPart = part
+						end
+					end
+				end
+			end
+		end
+		if bestPart then
+			local goal = CFrame.lookAt(Camera.CFrame.Position, bestPart.Position)
+			Camera.CFrame = Camera.CFrame:Lerp(goal, math.clamp(Config.AimSmooth, 0.05, 1))
+		end
+	end
+
+	if os.clock() - lastEspTick >= 0.25 then
+		lastEspTick = os.clock()
+		updateLootEsp()
+		updateMutantEsp()
+	end
+end)
+
+-- ================= WINDUI INTERFACE =================
+local Window, windBuilt = nil, false
+if WindUI then
+	local ok = pcall(function()
+		Window = WindUI:CreateWindow({
+			Title = "RedroseHUB",
+			Icon = "rose",
+			Author = "RedroseGG",
+			Folder = "RedroseHUB_Config",
+			Size = UDim2.fromOffset(500, 360),
+		})
+
+		local tabVisual = Window:Tab({ Title = "Visual & ESP", Icon = "eye" })
+		local tabLoot = Window:Tab({ Title = "Loot", Icon = "package" })
+		local tabCombat = Window:Tab({ Title = "Combat", Icon = "crosshair" })
+		local tabPlayer = Window:Tab({ Title = "Player & Perf", Icon = "zap" })
+
+		attachWindToggle(tabVisual, "ESP Loot (Small Text)", Config.EspLoot, function(v) Config.EspLoot = v updateLootEsp() end)
+		attachWindSlider(tabVisual, "Loot ESP Distance", 30, 600, 5, Config.LootMaxDist, function(v) Config.LootMaxDist = v updateLootEsp() end)
+		attachWindToggle(tabVisual, "ESP Mutant (Chams)", Config.EspMutant, function(v) Config.EspMutant = v updateMutantEsp() end)
+
+		attachWindToggle(tabLoot, "Auto Loot", Config.AutoLoot, function(v) Config.AutoLoot = v end)
+		attachWindToggle(tabLoot, "Bring Loot", Config.BringLoot, function(v) Config.BringLoot = v end)
+		attachWindSlider(tabLoot, "Bring Loot Radius (1-1000)", 1, 1000, 5, Config.BringRadius, function(v) Config.BringRadius = v end)
+
+		attachWindToggle(tabCombat, "Aimbot Mutant", Config.Aimbot, function(v) Config.Aimbot = v end)
+		attachWindSlider(tabCombat, "FOV Circle Size", 30, 320, 5, Config.FovRadius, function(v) Config.FovRadius = v end)
+
+		attachWindToggle(tabPlayer, "Loop WalkSpeed", Config.LoopWalkSpeed, function(v) Config.LoopWalkSpeed = v end)
+		attachWindSlider(tabPlayer, "WalkSpeed (10-80)", 10, 80, 1, Config.WalkSpeed, function(v) Config.WalkSpeed = v end)
+		attachWindToggle(tabPlayer, "No Fog", Config.NoFog, function(v) Config.NoFog = v applyNoFog(v) end)
+		attachWindToggle(tabPlayer, "Anti Lag", Config.AntiLag, function(v) Config.AntiLag = v applyAntiLag(v) end)
+		windBuilt = true
+	end)
+end
+
+-- Fallback Panel (hanya muncul jika WindUI gagal membangun kontrol)
+if not windBuilt then
+	local pg = LocalPlayer:WaitForChild("PlayerGui")
+	local oldFb = pg:FindFirstChild("RR_FallbackPanel")
+	if oldFb then oldFb:Destroy() end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "RR_FallbackPanel"
+	gui.ResetOnSpawn = false
+	gui.Parent = pg
+
+	local panel = Instance.new("ScrollingFrame")
+	panel.Size = UDim2.fromOffset(260, 270)
+	panel.Position = UDim2.new(0.5, -130, 0.5, -135)
+	panel.BackgroundColor3 = Color3.fromRGB(22, 22, 27)
+	panel.ScrollBarThickness = 4
+	panel.CanvasSize = UDim2.fromOffset(0, 460)
+	panel.Parent = gui
+	Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 8)
+
+	local layout = Instance.new("UIListLayout", panel)
+	layout.Padding = UDim.new(0, 6)
+
+	local function addNativeSlider(label, minV, maxV, defV, onChange)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -12, 0, 40)
+		row.BackgroundColor3 = Color3.fromRGB(34, 34, 42)
+		row.Parent = panel
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+		local txt = Instance.new("TextLabel")
+		txt.Size = UDim2.new(1, -10, 0, 18)
+		txt.Position = UDim2.fromOffset(5, 2)
+		txt.BackgroundTransparency = 1
+		txt.TextColor3 = Color3.new(1, 1, 1)
+		txt.Font = Enum.Font.GothamMedium
+		txt.TextSize = 11
+		txt.TextXAlignment = Enum.TextXAlignment.Left
+		txt.Text = string.format("%s: %s", label, tostring(defV))
+		txt.Parent = row
+
+		local bar = Instance.new("TextButton")
+		bar.Size = UDim2.new(1, -14, 0, 12)
+		bar.Position = UDim2.fromOffset(7, 23)
+		bar.BackgroundColor3 = Color3.fromRGB(60, 60, 72)
+		bar.Text = ""
+		bar.AutoButtonColor = false
+		bar.Parent = row
+		Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+		local fill = Instance.new("Frame")
+		local ratio = math.clamp((defV - minV) / (maxV - minV), 0, 1)
+		fill.Size = UDim2.new(ratio, 0, 1, 0)
+		fill.BackgroundColor3 = Color3.fromRGB(255, 130, 175)
+		fill.Parent = bar
+		Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+		local dragging = false
+		local function setFromInput(x)
+			local r = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+			local val = math.floor(minV + (maxV - minV) * r + 0.5)
+			fill.Size = UDim2.new((val - minV) / (maxV - minV), 0, 1, 0)
+			txt.Text = string.format("%s: %d", label, val)
+			onChange(val)
+		end
+
+		bar.InputBegan:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				setFromInput(inp.Position.X)
+			end
+		end)
+		UserInputService.InputChanged:Connect(function(inp)
+			if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+				setFromInput(inp.Position.X)
+			end
+		end)
+		UserInputService.InputEnded:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+	end
+
+	local function addNativeToggle(label, defV, onChange)
+		local state = defV
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, -12, 0, 30)
+		btn.BackgroundColor3 = state and Color3.fromRGB(65, 130, 90) or Color3.fromRGB(50, 50, 60)
+		btn.TextColor3 = Color3.new(1, 1, 1)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 11
+		btn.Text = string.format("%s: %s", label, state and "ON" or "OFF")
+		btn.Parent = panel
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+		btn.MouseButton1Click:Connect(function()
+			state = not state
+			btn.BackgroundColor3 = state and Color3.fromRGB(65, 130, 90) or Color3.fromRGB(50, 50, 60)
+			btn.Text = string.format("%s: %s", label, state and "ON" or "OFF")
+			onChange(state)
+		end)
+	end
+
+	addNativeToggle("ESP Loot", Config.EspLoot, function(v) Config.EspLoot = v updateLootEsp() end)
+	addNativeSlider("Loot ESP Dist", 30, 600, Config.LootMaxDist, function(v) Config.LootMaxDist = v updateLootEsp() end)
+	addNativeToggle("ESP Mutant", Config.EspMutant, function(v) Config.EspMutant = v updateMutantEsp() end)
+	addNativeToggle("Auto Loot", Config.AutoLoot, function(v) Config.AutoLoot = v end)
+	addNativeToggle("Bring Loot", Config.BringLoot, function(v) Config.BringLoot = v end)
+	addNativeSlider("Bring Radius", 1, 1000, Config.BringRadius, function(v) Config.BringRadius = v end)
+	addNativeToggle("Aimbot", Config.Aimbot, function(v) Config.Aimbot = v end)
+	addNativeSlider("FOV Size", 30, 320, Config.FovRadius, function(v) Config.FovRadius = v end)
+	addNativeToggle("Loop WalkSpeed", Config.LoopWalkSpeed, function(v) Config.LoopWalkSpeed = v end)
+	addNativeSlider("WalkSpeed", 10, 80, Config.WalkSpeed, function(v) Config.WalkSpeed = v end)
+	addNativeToggle("No Fog", Config.NoFog, function(v) Config.NoFog = v applyNoFog(v) end)
+	addNativeToggle("Anti Lag", Config.AntiLag, function(v) Config.AntiLag = v applyAntiLag(v) end)
+end
