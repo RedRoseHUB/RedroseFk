@@ -1,0 +1,803 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+-- Loader WindUI dengan fallback aman
+local function loadWindUI()
+	local sources = {
+		"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+		"https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
+	}
+	for _, url in ipairs(sources) do
+		local ok, res = pcall(function()
+			return loadstring(game:HttpGet(url))()
+		end)
+		if ok and res then
+			return res
+		end
+	end
+	return nil
+end
+
+local WindUI = loadWindUI()
+if not WindUI then
+	warn("[RedRoseHub] Gagal memuat WindUI.")
+	return
+end
+
+local Window = WindUI:CreateWindow({
+	Title = "RedRoseHub",
+	Icon = "flame",
+	Author = "RedRoseHUB",
+	Folder = "RedRoseHub",
+	Size = UDim2.fromOffset(560, 420),
+	Transparent = true,
+	Theme = "Dark"
+})
+
+-- State terpusat
+local State = {
+	-- ESP
+	EspDistance = 450, -- 1 - 1500 studs
+	EspEntityBoss = false,
+	EspOre = false,
+	OreFilter = "All",
+	EspLoot = false,
+
+	-- Aimbot
+	AimEnabled = false,
+	AimPart = "Body", -- Head | Body | Humanoid
+	AimFov = 120,     -- 1 - 250
+	ShowFov = true,
+	SpearSync = false,
+
+	-- Stamina
+	BypassStamina = false,
+
+	-- Maze & CCTV
+	SelectedMazeHole = "Buraco_S1_1",
+	SelectedClimb = "Escalada_S1",
+	SelectedCctv = "ABYSS",
+
+	-- Movement & Visuals
+	InfJump = false,
+	Noclip = false,
+	LoopNoFog = false,
+	LoopFullbright = false,
+	AntiLagDone = false,
+	FpsBoostDone = false
+}
+
+local ORE_TYPES = { "Coal", "Iron", "Silver", "Gold", "Obsidian", "Mythril", "Diamond" }
+local CCTV_NAMES = {
+	"ABYSS", "FLOODED", "GATE_N", "GLADE", "LAB_AQU",
+	"LAB_ENG", "LAB_HUB", "MAZE_E", "MAZE_W", "SECTOR3", "TUNDRA"
+}
+
+-- Backup Lighting untuk NoFog / Fullbright
+local LightingBackup = {
+	FogStart = Lighting.FogStart,
+	FogEnd = Lighting.FogEnd,
+	FogColor = Lighting.FogColor,
+	Brightness = Lighting.Brightness,
+	ClockTime = Lighting.ClockTime,
+	GlobalShadows = Lighting.GlobalShadows
+}
+
+-- ESP Folder terpisah di CoreGui/PlayerGui agar tidak merusak hierarki game
+local EspContainer = Instance.new("Folder")
+EspContainer.Name = "RedRose_ESP_Container"
+pcall(function()
+	EspContainer.Parent = game:GetService("CoreGui")
+end)
+if not EspContainer.Parent then
+	EspContainer.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- Registry per grup: [targetInstance] = { Highlight, Billboard, Label, Anchor, BaseName, Color }
+local EspRegistry = {
+	Entity = {},
+	Ore = {},
+	Loot = {}
+}
+
+local function getRoot(char)
+	return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso"))
+end
+
+local function getAnchorPart(obj)
+	if not obj or not obj.Parent then return nil end
+	if obj:IsA("BasePart") then return obj end
+	if obj:IsA("Model") then
+		return obj:FindFirstChild("HumanoidRootPart")
+			or obj:FindFirstChild("Root")
+			or obj:FindFirstChild("Torso")
+			or obj:FindFirstChild("Head")
+			or obj:FindFirstChild("body")
+			or obj.PrimaryPart
+			or obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+	if obj:IsA("Folder") then
+		local preferred = obj:FindFirstChild("Minerio") or obj:FindFirstChild("Pedra") or obj:FindFirstChild("body")
+		if preferred then
+			return getAnchorPart(preferred)
+		end
+		return obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+local function getHighlightAdornee(target)
+	if target:IsA("Model") then return target end
+	if target:IsA("BasePart") then return target end
+	if target:IsA("Folder") then
+		return target:FindFirstChild("Minerio")
+			or target:FindFirstChild("body")
+			or target:FindFirstChildWhichIsA("Model", true)
+			or target:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+local function removeEspEntry(entry)
+	if not entry then return end
+	if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
+	if entry.Billboard then pcall(function() entry.Billboard:Destroy() end) end
+end
+
+local function clearEspGroup(groupName)
+	local group = EspRegistry[groupName]
+	if not group then return end
+	for target, entry in pairs(group) do
+		removeEspEntry(entry)
+		group[target] = nil
+	end
+end
+
+local function upsertEsp(groupName, target, baseName, color)
+	if not target or not target.Parent then return end
+	local anchor = getAnchorPart(target)
+	if not anchor then return end
+
+	local group = EspRegistry[groupName]
+	local entry = group[target]
+
+	if not entry then
+		local adornee = getHighlightAdornee(target)
+		local hl = Instance.new("Highlight")
+		hl.Name = "RR_HL"
+		hl.FillColor = color
+		hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+		hl.FillTransparency = 0.55
+		hl.OutlineTransparency = 0.1
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Adornee = adornee or anchor
+		hl.Parent = EspContainer
+
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "RR_Tag"
+		bb.Adornee = anchor
+		bb.Size = UDim2.fromOffset(185, 32)
+		bb.StudsOffset = Vector3.new(0, 2.8, 0)
+		bb.AlwaysOnTop = true
+		bb.MaxDistance = State.EspDistance
+		bb.Parent = EspContainer
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.TextColor3 = color
+		lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+		lbl.TextStrokeTransparency = 0.15
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 12
+		lbl.Text = baseName
+		lbl.Parent = bb
+
+		entry = {
+			Highlight = hl,
+			Billboard = bb,
+			Label = lbl,
+			Anchor = anchor,
+			BaseName = baseName
+		}
+		group[target] = entry
+	else
+		entry.Anchor = anchor
+		entry.BaseName = baseName
+		if entry.Billboard then
+			entry.Billboard.Adornee = anchor
+			entry.Billboard.MaxDistance = State.EspDistance
+		end
+		if entry.Label then
+			entry.Label.TextColor3 = color
+		end
+		if entry.Highlight then
+			entry.Highlight.FillColor = color
+		end
+	end
+end
+
+local function syncEspGroup(groupName, enabled, candidates)
+	if not enabled then
+		clearEspGroup(groupName)
+		return
+	end
+
+	local root = getRoot(LocalPlayer.Character)
+	local rootPos = root and root.Position
+	local activeSet = {}
+
+	for _, item in ipairs(candidates) do
+		local target = item.Target
+		if target and target.Parent then
+			local anchor = getAnchorPart(target)
+			if anchor then
+				local dist = rootPos and (anchor.Position - rootPos).Magnitude or 0
+				if dist <= State.EspDistance then
+					activeSet[target] = true
+					upsertEsp(groupName, target, item.Name, item.Color)
+					local entry = EspRegistry[groupName][target]
+					if entry and entry.Label then
+						entry.Label.Text = string.format("%s [%dm]", item.Name, math.floor(dist))
+					end
+				end
+			end
+		end
+	end
+
+	local group = EspRegistry[groupName]
+	for target, entry in pairs(group) do
+		if not activeSet[target] then
+			removeEspEntry(entry)
+			group[target] = nil
+		end
+	end
+end
+
+-- FOV Circle (aman jika executor tidak mendukung Drawing)
+local FovCircle = nil
+pcall(function()
+	if Drawing then
+		FovCircle = Drawing.new("Circle")
+		FovCircle.Thickness = 1.6
+		FovCircle.NumSides = 64
+		FovCircle.Filled = false
+		FovCircle.Color = Color3.fromRGB(220, 38, 38)
+		FovCircle.Transparency = 0.85
+		FovCircle.Visible = false
+	end
+end)
+
+local function getAimTargetPart(model)
+	if not model or not model:IsA("Model") then return nil end
+	if model:GetAttribute("Dead") then return nil end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health <= 0 then return nil end
+
+	if State.AimPart == "Head" then
+		return model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
+	elseif State.AimPart == "Humanoid" then
+		return model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or (hum and hum.RootPart)
+	else
+		return model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("Head")
+	end
+end
+
+local function collectEnemyModels()
+	local models = {}
+	local seen = {}
+
+	local function push(m)
+		if m and m:IsA("Model") and not seen[m] then
+			seen[m] = true
+			table.insert(models, m)
+		end
+	end
+
+	local infected = Workspace:FindFirstChild("Infected")
+	if infected then
+		for _, m in ipairs(infected:GetChildren()) do push(m) end
+	end
+	local frost = Workspace:FindFirstChild("FrostStalker")
+	if frost then push(frost) end
+
+	for _, m in ipairs(CollectionService:GetTagged("ATLASSoldier")) do push(m) end
+	for _, m in ipairs(CollectionService:GetTagged("Griever")) do push(m) end
+	return models
+end
+
+local function findBestTargetInFov()
+	if not Camera then Camera = Workspace.CurrentCamera end
+	if not Camera then return nil end
+
+	local center = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+	local bestPart, bestDist = nil, State.AimFov
+
+	for _, model in ipairs(collectEnemyModels()) do
+		local part = getAimTargetPart(model)
+		if part and part:IsA("BasePart") then
+			local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+			if onScreen and screenPos.Z > 0 then
+				local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+				if dist <= bestDist then
+					bestDist = dist
+					bestPart = part
+				end
+			end
+		end
+	end
+	return bestPart
+end
+
+-- Tabs WindUI
+local TabEsp = Window:Tab({ Title = "ESP", Icon = "eye" })
+local TabCombat = Window:Tab({ Title = "Aim & Combat", Icon = "crosshair" })
+local TabMaze = Window:Tab({ Title = "Maze & CCTV", Icon = "map" })
+local TabMisc = Window:Tab({ Title = "Player & Visual", Icon = "sliders" })
+
+-- Tab ESP
+TabEsp:Slider({
+	Title = "ESP Distance (Studs)",
+	Step = 10,
+	Value = { Min = 1, Max = 1500, Default = 450 },
+	Callback = function(v)
+		State.EspDistance = math.clamp(tonumber(v) or 450, 1, 1500)
+	end
+})
+
+TabEsp:Toggle({
+	Title = "ESP Entity & Boss",
+	Desc = "Infected, FrostStalker, ATLAS Soldier & Griever",
+	Value = false,
+	Callback = function(v)
+		State.EspEntityBoss = v
+		if not v then clearEspGroup("Entity") end
+	end
+})
+
+TabEsp:Dropdown({
+	Title = "ESP Ore Filter",
+	Values = { "All", "Coal", "Iron", "Silver", "Gold", "Obsidian", "Mythril", "Diamond" },
+	Value = "All",
+	Callback = function(v)
+		State.OreFilter = tostring(v)
+	end
+})
+
+TabEsp:Toggle({
+	Title = "ESP Ore",
+	Desc = "Highlight, nama & jarak deposit bijih",
+	Value = false,
+	Callback = function(v)
+		State.EspOre = v
+		if not v then clearEspGroup("Ore") end
+	end
+})
+
+TabEsp:Toggle({
+	Title = "ESP Loot",
+	Desc = "DeathBag, Airdrop & Military Crate",
+	Value = false,
+	Callback = function(v)
+		State.EspLoot = v
+		if not v then clearEspGroup("Loot") end
+	end
+})
+
+-- Tab Aim & Combat
+TabCombat:Toggle({
+	Title = "Aim Assist / Aimbot",
+	Desc = "Lock target sesuai FOV statis",
+	Value = false,
+	Callback = function(v)
+		State.AimEnabled = v
+	end
+})
+
+TabCombat:Dropdown({
+	Title = "Aim Lock Target",
+	Values = { "Body", "Head", "Humanoid" },
+	Value = "Body",
+	Callback = function(v)
+		State.AimPart = tostring(v)
+	end
+})
+
+TabCombat:Slider({
+	Title = "FOV Radius (Static)",
+	Step = 1,
+	Value = { Min = 1, Max = 250, Default = 120 },
+	Callback = function(v)
+		State.AimFov = tonumber(v) or 120
+	end
+})
+
+TabCombat:Toggle({
+	Title = "Show FOV Circle",
+	Value = true,
+	Callback = function(v)
+		State.ShowFov = v
+	end
+})
+
+TabCombat:Toggle({
+	Title = "SpearRemote Aim Sync",
+	Desc = "Kirim arah target ke SpearRemote saat lock",
+	Value = false,
+	Callback = function(v)
+		State.SpearSync = v
+	end
+})
+
+TabCombat:Toggle({
+	Title = "Bypass Stamina",
+	Desc = "Cegah pengurangan Stamina/energy saat Run",
+	Value = false,
+	Callback = function(v)
+		State.BypassStamina = v
+	end
+})
+
+-- Tab Maze & CCTV
+local holeOptions = {}
+for s = 1, 8 do
+	table.insert(holeOptions, "Buraco_S" .. s .. "_1")
+	table.insert(holeOptions, "Buraco_S" .. s .. "_2")
+end
+
+local climbOptions = {}
+for s = 1, 8 do
+	table.insert(climbOptions, "Escalada_S" .. s)
+end
+
+TabMaze:Dropdown({
+	Title = "Maze Buracos",
+	Values = holeOptions,
+	Value = "Buraco_S1_1",
+	Callback = function(v)
+		State.SelectedMazeHole = tostring(v)
+	end
+})
+
+TabMaze:Button({
+	Title = "TP Ke Buraco Terpilih",
+	Callback = function()
+		local root = getRoot(LocalPlayer.Character)
+		local holes = Workspace:FindFirstChild("MazeExtras") and Workspace.MazeExtras:FindFirstChild("Buracos")
+		local target = holes and holes:FindFirstChild(State.SelectedMazeHole)
+		local part = getAnchorPart(target)
+		if root and part then
+			root.CFrame = part.CFrame + Vector3.new(0, 4, 0)
+		end
+	end
+})
+
+TabMaze:Dropdown({
+	Title = "Maze Escaladas",
+	Values = climbOptions,
+	Value = "Escalada_S1",
+	Callback = function(v)
+		State.SelectedClimb = tostring(v)
+	end
+})
+
+TabMaze:Button({
+	Title = "TP Ke Escalada Terpilih",
+	Callback = function()
+		local root = getRoot(LocalPlayer.Character)
+		local climbs = Workspace:FindFirstChild("MazeExtras") and Workspace.MazeExtras:FindFirstChild("Escaladas")
+		local target = climbs and climbs:FindFirstChild(State.SelectedClimb)
+		local part = getAnchorPart(target)
+		if root and part then
+			root.CFrame = part.CFrame + Vector3.new(0, 4, 0)
+		end
+	end
+})
+
+TabMaze:Dropdown({
+	Title = "ATLAS CCTV Camera",
+	Values = CCTV_NAMES,
+	Value = "ABYSS",
+	Callback = function(v)
+		State.SelectedCctv = tostring(v)
+	end
+})
+
+TabMaze:Button({
+	Title = "Preview CCTV Camera",
+	Callback = function()
+		local cctvFolder = ReplicatedStorage:FindFirstChild("ATLAS_CCTV")
+		local camPart = cctvFolder and cctvFolder:FindFirstChild(State.SelectedCctv)
+		if camPart and camPart:IsA("BasePart") and Camera then
+			Camera.CameraType = Enum.CameraType.Scriptable
+			Camera.CFrame = camPart.CFrame
+		end
+	end
+})
+
+TabMaze:Button({
+	Title = "Reset Camera Ke Player",
+	Callback = function()
+		if Camera then
+			Camera.CameraType = Enum.CameraType.Custom
+		end
+	end
+})
+
+-- Tab Player & Visual
+TabMisc:Toggle({
+	Title = "Infjump",
+	Value = false,
+	Callback = function(v)
+		State.InfJump = v
+	end
+})
+
+TabMisc:Toggle({
+	Title = "Noclip",
+	Value = false,
+	Callback = function(v)
+		State.Noclip = v
+	end
+})
+
+TabMisc:Toggle({
+	Title = "Nofog (LoopNoFog)",
+	Value = false,
+	Callback = function(v)
+		State.LoopNoFog = v
+		if not v then
+			Lighting.FogStart = LightingBackup.FogStart
+			Lighting.FogEnd = LightingBackup.FogEnd
+			Lighting.FogColor = LightingBackup.FogColor
+		end
+	end
+})
+
+TabMisc:Toggle({
+	Title = "LoopFullbright (LoopFB)",
+	Value = false,
+	Callback = function(v)
+		State.LoopFullbright = v
+		if not v then
+			Lighting.Brightness = LightingBackup.Brightness
+			Lighting.ClockTime = LightingBackup.ClockTime
+			Lighting.GlobalShadows = LightingBackup.GlobalShadows
+		end
+	end
+})
+
+TabMisc:Button({
+	Title = "Antilag",
+	Callback = function()
+		if State.AntiLagDone then return end
+		State.AntiLagDone = true
+		for _, d in ipairs(Workspace:GetDescendants()) do
+			if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
+				d.Enabled = false
+			elseif d:IsA("Decal") or d:IsA("Texture") then
+				d.Transparency = 1
+			end
+		end
+		WindUI:Notify({ Title = "RedRoseHub", Content = "AntiLag diterapkan.", Duration = 3 })
+	end
+})
+
+TabMisc:Button({
+	Title = "Fpsboost",
+	Callback = function()
+		if State.FpsBoostDone then return end
+		State.FpsBoostDone = true
+		pcall(function()
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+		end)
+		Lighting.GlobalShadows = false
+		for _, eff in ipairs(Lighting:GetChildren()) do
+			if eff:IsA("PostEffect") then
+				eff.Enabled = false
+			end
+		end
+		WindUI:Notify({ Title = "RedRoseHub", Content = "FPS Boost aktif.", Duration = 3 })
+	end
+})
+
+-- InfJump listener
+UserInputService.JumpRequest:Connect(function()
+	if not State.InfJump then return end
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
+
+-- Loop ESP stabil (refresh kandidat tiap 1.5s, update jarak tiap 0.35s)
+task.spawn(function()
+	local lastScan = 0
+	while task.wait(0.35) do
+		local now = os.clock()
+		local root = getRoot(LocalPlayer.Character)
+		local rootPos = root and root.Position
+
+		if now - lastScan >= 1.5 then
+			lastScan = now
+
+			-- Entity & Boss
+			local entityList = {}
+			if State.EspEntityBoss then
+				for _, m in ipairs(collectEnemyModels()) do
+					local name = m.Name
+					local color = Color3.fromRGB(239, 68, 68)
+					if CollectionService:HasTag(m, "ATLASSoldier") then
+						name = "ATLAS | " .. name
+						color = Color3.fromRGB(255, 120, 70)
+					elseif CollectionService:HasTag(m, "Griever") then
+						name = "Griever | " .. name
+						color = Color3.fromRGB(248, 113, 113)
+					end
+					table.insert(entityList, { Target = m, Name = name, Color = color })
+				end
+			end
+			syncEspGroup("Entity", State.EspEntityBoss, entityList)
+
+			-- Ore
+			local oreList = {}
+			if State.EspOre then
+				local deposits = Workspace:FindFirstChild("OreDeposits")
+				if deposits then
+					for _, zone in ipairs(deposits:GetChildren()) do
+						for _, node in ipairs(zone:GetChildren()) do
+							local matched = false
+							if State.OreFilter == "All" then
+								for _, t in ipairs(ORE_TYPES) do
+									if node.Name:find(t) then matched = true break end
+								end
+							else
+								matched = node.Name:find(State.OreFilter) ~= nil
+							end
+							if matched then
+								table.insert(oreList, {
+									Target = node,
+									Name = zone.Name .. " - " .. node.Name,
+									Color = Color3.fromRGB(245, 158, 11)
+								})
+							end
+						end
+					end
+				end
+			end
+			syncEspGroup("Ore", State.EspOre, oreList)
+
+			-- Loot
+			local lootList = {}
+			if State.EspLoot then
+				local bags = Workspace:FindFirstChild("DeathBags")
+				if bags then
+					for _, b in ipairs(bags:GetChildren()) do
+						table.insert(lootList, {
+							Target = b:FindFirstChild("body") or b,
+							Name = "DeathBag: " .. b.Name,
+							Color = Color3.fromRGB(203, 213, 225)
+						})
+					end
+				end
+				local airdrops = Workspace:FindFirstChild("Airdrops")
+				if airdrops then
+					for _, a in ipairs(airdrops:GetChildren()) do
+						table.insert(lootList, {
+							Target = a,
+							Name = "Airdrop: " .. a.Name,
+							Color = Color3.fromRGB(244, 63, 94)
+						})
+					end
+				end
+				local lootFolder = Workspace:FindFirstChild("MazeExtras") and Workspace.MazeExtras:FindFirstChild("Loot")
+				if lootFolder then
+					for _, c in ipairs(lootFolder:GetChildren()) do
+						table.insert(lootList, {
+							Target = c,
+							Name = c.Name,
+							Color = Color3.fromRGB(255, 255, 255)
+						})
+					end
+				end
+			end
+			syncEspGroup("Loot", State.EspLoot, lootList)
+		end
+
+		-- Update jarak real-time & bersihkan instance yang sudah hilang
+		if rootPos then
+			for groupName, group in pairs(EspRegistry) do
+				for target, entry in pairs(group) do
+					if not target or not target.Parent or not entry.Anchor or not entry.Anchor.Parent then
+						removeEspEntry(entry)
+						group[target] = nil
+					else
+						local dist = (entry.Anchor.Position - rootPos).Magnitude
+						if dist > State.EspDistance then
+							if entry.Highlight then entry.Highlight.Enabled = false end
+							if entry.Billboard then entry.Billboard.Enabled = false end
+						else
+							if entry.Highlight then entry.Highlight.Enabled = true end
+							if entry.Billboard then
+								entry.Billboard.Enabled = true
+								entry.Billboard.MaxDistance = State.EspDistance
+							end
+							if entry.Label then
+								entry.Label.Text = string.format("%s [%dm]", entry.BaseName, math.floor(dist))
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- Loop utama (Heartbeat / RenderStepped)
+RunService.Heartbeat:Connect(function()
+	local char = LocalPlayer.Character
+
+	-- Bypass Stamina (client attribute guard)
+	if State.BypassStamina and char then
+		char:SetAttribute("AdrenalineUntil", Workspace:GetServerTimeNow() + 2)
+		char:SetAttribute("Stamina", 200)
+	end
+
+	-- Noclip
+	if State.Noclip and char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end
+
+	-- LoopNoFog
+	if State.LoopNoFog then
+		Lighting.FogStart = 1e6
+		Lighting.FogEnd = 1e6
+	end
+
+	-- LoopFullbright
+	if State.LoopFullbright then
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+		Lighting.GlobalShadows = false
+	end
+end)
+
+RunService.RenderStepped:Connect(function()
+	if not Camera then Camera = Workspace.CurrentCamera end
+	if not Camera then return end
+
+	local center = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+
+	if FovCircle then
+		FovCircle.Visible = State.ShowFov and State.AimEnabled
+		FovCircle.Position = center
+		FovCircle.Radius = State.AimFov
+	end
+
+	if State.AimEnabled then
+		local targetPart = findBestTargetInFov()
+		if targetPart then
+			Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, targetPart.Position)
+			if State.SpearSync then
+				local root = getRoot(LocalPlayer.Character)
+				local spearRemote = ReplicatedStorage:FindFirstChild("SpearShared")
+					and ReplicatedStorage.SpearShared:FindFirstChild("SpearRemote")
+				if root and spearRemote then
+					spearRemote:FireServer("Aim", (targetPart.Position - root.Position).Unit)
+				end
+			end
+		end
+	end
+end)
