@@ -1,0 +1,1153 @@
+-- RedroseHub | CDWF (Luau / Roblox Executor)
+-- UI: WindUI | Full Updated Script: ESP Ore Filter + Save Teleport + Draggable 🚀 & ⏳ Floating Toggles
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local VirtualUser = game:GetService("VirtualUser")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+-- ==========================================
+-- WindUI Loader
+-- ==========================================
+local WindUI
+do
+    local ok, lib = pcall(function()
+        return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+    end)
+    if ok and lib then
+        WindUI = lib
+    end
+end
+
+-- ==========================================
+-- Ore Config & Palette (CDWF)
+-- ==========================================
+local OreOrder = {
+    "Bronze",
+    "Iron",
+    "Gold",
+    "Emerald",
+    "Diamond",
+    "Ruby",
+    "Frostbloom",
+    "AmethystIce",
+    "Deepfrost",
+    "VoidIce",
+    "CelestialFrost",
+}
+
+local OrePalette = {
+    Bronze = Color3.fromRGB(176, 112, 64),
+    Iron = Color3.fromRGB(150, 110, 85),
+    Gold = Color3.fromRGB(255, 200, 50),
+    Emerald = Color3.fromRGB(60, 220, 120),
+    Diamond = Color3.fromRGB(185, 235, 255),
+    Ruby = Color3.fromRGB(235, 50, 55),
+    Frostbloom = Color3.fromRGB(127, 216, 255),
+    AmethystIce = Color3.fromRGB(168, 85, 247),
+    Deepfrost = Color3.fromRGB(28, 78, 216),
+    VoidIce = Color3.fromRGB(120, 80, 200),
+    CelestialFrost = Color3.fromRGB(150, 120, 255),
+}
+
+-- ==========================================
+-- State & Config
+-- ==========================================
+local State = {
+    ESP = {
+        Radius = 600,
+        Name = false,
+        Distance = false,
+        Chams = false,
+        Line = false,
+        Categories = {
+            Entities = true,
+            Ores = false,
+            Relics = true,
+            Loot = false,
+            Crates = false,
+            Anchors = false,
+            Ropes = false,
+            Hides = false,
+            Notes = false,
+            Spawns = false,
+            Checkpoints = false,
+        },
+        OreFilter = {
+            SelectAll = false,
+            Selected = {
+                Bronze = false,
+                Iron = false,
+                Gold = false,
+                Emerald = true,
+                Diamond = true,
+                Ruby = true,
+                Frostbloom = false,
+                AmethystIce = false,
+                Deepfrost = false,
+                VoidIce = true,
+                CelestialFrost = true,
+            },
+        },
+    },
+    Aimbot = {
+        Enabled = false,
+        FOV = 60,
+        ShowFOV = true,
+        WallCheck = true,
+        Smoothness = 0.25,
+        TargetPart = "Head",
+    },
+    Movement = {
+        Noclip = false,
+        LoopWalkSpeed = false,
+        WalkSpeed = 24,
+        InfJump = false,
+        AntiVoid = false,
+        VoidY = -120,
+        CFly = false,
+        CFlySpeed = 48,
+        CFlyShowBtn = true,
+    },
+    Teleport = {
+        ActiveSlot = 1,
+        ShowBtn = true,
+        Slots = {
+            [1] = nil, -- { name, x, y, z, rx, ry, rz }
+            [2] = nil,
+            [3] = nil,
+            [4] = nil,
+            [5] = nil,
+        },
+    },
+    Visuals = {
+        NoFog = false,
+        LoopFullbright = false,
+    },
+    Performance = {
+        AntiLag = false,
+        FPSBoost = false,
+        AntiAFK = true,
+    },
+    Utility = {
+        AutoMinePrompt = false,
+        PromptRange = 18,
+    },
+}
+
+local SavedLighting = {
+    FogEnd = Lighting.FogEnd,
+    FogStart = Lighting.FogStart,
+    FogColor = Lighting.FogColor,
+    Ambient = Lighting.Ambient,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    Brightness = Lighting.Brightness,
+    GlobalShadows = Lighting.GlobalShadows,
+}
+
+local Connections = {}
+local function track(conn)
+    table.insert(Connections, conn)
+    return conn
+end
+
+local lastScan = 0
+local cachedTargets = {}
+
+-- ==========================================
+-- Save / Load Teleport Slots (Executor File API)
+-- ==========================================
+local TP_FILE = "RedroseHub_CDWF_TP.json"
+
+local function saveTeleportSlotsToDisk()
+    if typeof(writefile) ~= "function" then return false end
+    local ok = pcall(function()
+        writefile(TP_FILE, HttpService:JSONEncode({
+            ActiveSlot = State.Teleport.ActiveSlot,
+            Slots = State.Teleport.Slots,
+        }))
+    end)
+    return ok
+end
+
+local function loadTeleportSlotsFromDisk()
+    if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then return end
+    pcall(function()
+        if not isfile(TP_FILE) then return end
+        local decoded = HttpService:JSONDecode(readfile(TP_FILE))
+        if type(decoded) ~= "table" then return end
+        if type(decoded.ActiveSlot) == "number" then
+            State.Teleport.ActiveSlot = math.clamp(math.floor(decoded.ActiveSlot), 1, 5)
+        end
+        if type(decoded.Slots) == "table" then
+            for i = 1, 5 do
+                local s = decoded.Slots[tostring(i)] or decoded.Slots[i]
+                if type(s) == "table" and type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                    State.Teleport.Slots[i] = s
+                end
+            end
+        end
+    end)
+end
+
+loadTeleportSlotsFromDisk()
+
+-- ==========================================
+-- Helpers: Character, Expedition & Ore Filter
+-- ==========================================
+local function getCharacterRoot()
+    local char = LocalPlayer.Character
+    if not char then return nil, nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso")
+    return hum, root
+end
+
+local function getAnchorPart(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then return obj end
+    if obj:IsA("Attachment") then return obj end
+    if obj:IsA("Model") then
+        return obj.PrimaryPart
+            or obj:FindFirstChild("Root")
+            or obj:FindFirstChild("HumanoidRootPart")
+            or obj:FindFirstChild("Body")
+            or obj:FindFirstChild("Handle")
+            or obj:FindFirstChildWhichIsA("BasePart", true)
+    end
+    return obj:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function normalizeOreType(oreObj)
+    local attr = oreObj:GetAttribute("OreType") or oreObj:GetAttribute("LootId")
+    if type(attr) == "string" and attr ~= "" then
+        return attr:gsub("Ore$", ""):gsub("^Ore_", "")
+    end
+
+    local raw = oreObj.Name:gsub("^Ore_", ""):gsub("Ore$", "")
+    if raw == "BronzeOre" then return "Bronze" end
+    if raw == "GoldOre" then return "Gold" end
+    if raw == "IronOre" then return "Iron" end
+
+    -- Fallback deteksi untuk node generik / indeks
+    local sa = oreObj:FindFirstChildOfClass("SurfaceAppearance")
+    if sa and type(sa.Name) == "string" then
+        for _, oreType in ipairs(OreOrder) do
+            if string.find(string.lower(sa.Name), string.lower(oreType), 1, true) then
+                return oreType
+            end
+        end
+    end
+    return raw
+end
+
+local function isOreSelected(oreType)
+    if State.ESP.OreFilter.SelectAll then return true end
+    return State.ESP.OreFilter.Selected[oreType] == true
+end
+
+local function getActiveExpeditions()
+    local folder = Workspace:FindFirstChild("ActiveExpeditions")
+    if not folder then return {} end
+    return folder:GetChildren()
+end
+
+local function collectESPTargets()
+    local targets = {}
+    local cats = State.ESP.Categories
+
+    if cats.Entities then
+        local entityView = Workspace:FindFirstChild("EntityView")
+        if entityView then
+            for _, child in ipairs(entityView:GetChildren()) do
+                local part = getAnchorPart(child)
+                if part then
+                    table.insert(targets, {
+                        id = child,
+                        name = child.Name,
+                        category = "Entities",
+                        part = part,
+                        color = Color3.fromRGB(255, 70, 90),
+                    })
+                end
+            end
+        end
+    end
+
+    for _, exp in ipairs(getActiveExpeditions()) do
+        local markers = exp:FindFirstChild("Markers")
+        local runtime = exp:FindFirstChild("Runtime")
+
+        if markers then
+            if cats.Relics then
+                local relics = markers:FindFirstChild("Relics")
+                if relics then
+                    for _, r in ipairs(relics:GetChildren()) do
+                        local p = getAnchorPart(r)
+                        if p then
+                            table.insert(targets, { id = r, name = "Relic: " .. r.Name, category = "Relics", part = p, color = Color3.fromRGB(255, 210, 55) })
+                        end
+                    end
+                end
+            end
+            if cats.Hides then
+                local hides = markers:FindFirstChild("StalkerHides")
+                if hides then
+                    for _, h in ipairs(hides:GetChildren()) do
+                        local p = getAnchorPart(h)
+                        if p then
+                            table.insert(targets, { id = h, name = h.Name, category = "Hides", part = p, color = Color3.fromRGB(190, 95, 255) })
+                        end
+                    end
+                end
+            end
+            if cats.Crates then
+                local crates = markers:FindFirstChild("SupplyCrates")
+                if crates then
+                    for _, c in ipairs(crates:GetChildren()) do
+                        local p = getAnchorPart(c)
+                        if p then
+                            table.insert(targets, { id = c, name = c.Name, category = "Crates", part = p, color = Color3.fromRGB(90, 215, 255) })
+                        end
+                    end
+                end
+                local bossChest = markers:FindFirstChild("BossChest")
+                if bossChest then
+                    local p = getAnchorPart(bossChest)
+                    if p then
+                        table.insert(targets, { id = bossChest, name = "BossChest", category = "Crates", part = p, color = Color3.fromRGB(255, 130, 45) })
+                    end
+                end
+            end
+            if cats.Spawns then
+                local spawns = markers:FindFirstChild("MonsterSpawns")
+                if spawns then
+                    for _, s in ipairs(spawns:GetChildren()) do
+                        local p = getAnchorPart(s)
+                        if p then
+                            table.insert(targets, { id = s, name = "Spawn: " .. s.Name, category = "Spawns", part = p, color = Color3.fromRGB(255, 105, 140) })
+                        end
+                    end
+                end
+            end
+            if cats.Checkpoints then
+                local cps = markers:FindFirstChild("Checkpoints")
+                if cps then
+                    for _, cp in ipairs(cps:GetChildren()) do
+                        local p = getAnchorPart(cp)
+                        if p then
+                            table.insert(targets, { id = cp, name = cp.Name, category = "Checkpoints", part = p, color = Color3.fromRGB(90, 255, 150) })
+                        end
+                    end
+                end
+            end
+        end
+
+        if runtime then
+            if cats.Ores then
+                local ores = runtime:FindFirstChild("Ores")
+                if ores then
+                    for _, ore in ipairs(ores:GetChildren()) do
+                        local oreType = normalizeOreType(ore)
+                        if isOreSelected(oreType) then
+                            local p = getAnchorPart(ore)
+                            if p then
+                                table.insert(targets, {
+                                    id = ore,
+                                    name = "Ore: " .. oreType,
+                                    category = "Ores",
+                                    part = p,
+                                    color = OrePalette[oreType] or Color3.fromRGB(115, 225, 255),
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+
+            for _, child in ipairs(runtime:GetChildren()) do
+                local n = child.Name
+                if cats.Entities and (n == "BearerPosition" or n == "LanternPosition" or n == "SmilingManPosition" or n == "MissingCaver") then
+                    local p = getAnchorPart(child)
+                    if p then
+                        table.insert(targets, { id = child, name = n, category = "Entities", part = p, color = Color3.fromRGB(255, 65, 85) })
+                    end
+                elseif cats.Anchors and string.find(n, "^AnchorPoint_") then
+                    local p = getAnchorPart(child)
+                    if p then
+                        table.insert(targets, { id = child, name = n, category = "Anchors", part = p, color = Color3.fromRGB(120, 175, 255) })
+                    end
+                elseif cats.Ropes and string.find(n, "^OldRope_") then
+                    local p = getAnchorPart(child)
+                    if p then
+                        table.insert(targets, { id = child, name = n, category = "Ropes", part = p, color = Color3.fromRGB(220, 175, 110) })
+                    end
+                elseif cats.Notes and (n == "DiverNote" or string.find(n, "Note")) then
+                    local p = getAnchorPart(child)
+                    if p then
+                        table.insert(targets, { id = child, name = n, category = "Notes", part = p, color = Color3.fromRGB(255, 240, 160) })
+                    end
+                elseif cats.Loot and (string.find(n, "^Loot_") or n == "SupplyCrate") then
+                    local p = getAnchorPart(child)
+                    if p then
+                        table.insert(targets, { id = child, name = n, category = "Loot", part = p, color = Color3.fromRGB(255, 185, 60) })
+                    end
+                end
+            end
+        end
+    end
+
+    return targets
+end
+
+-- ==========================================
+-- ESP System
+-- ==========================================
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "RedroseHub_ESP"
+ESPFolder.Parent = game:GetService("CoreGui")
+
+local ESPCache = {}
+local HasDrawing = pcall(function() return Drawing.new("Line") end)
+
+local function clearESP()
+    for id, entry in pairs(ESPCache) do
+        if entry.highlight then entry.highlight:Destroy() end
+        if entry.billboard then entry.billboard:Destroy() end
+        if entry.line then pcall(function() entry.line:Remove() end) end
+        ESPCache[id] = nil
+    end
+end
+
+local function ensureESP(target)
+    local entry = ESPCache[target.id]
+    if not entry then
+        entry = {}
+        ESPCache[target.id] = entry
+    end
+
+    local adornee = target.id:IsA("Model") and target.id or target.part
+
+    if State.ESP.Chams then
+        if not entry.highlight then
+            local hl = Instance.new("Highlight")
+            hl.Name = "RR_Chams"
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.FillTransparency = 0.55
+            hl.OutlineTransparency = 0
+            hl.Parent = ESPFolder
+            entry.highlight = hl
+        end
+        entry.highlight.Adornee = adornee
+        entry.highlight.FillColor = target.color
+        entry.highlight.OutlineColor = target.color
+    elseif entry.highlight then
+        entry.highlight:Destroy()
+        entry.highlight = nil
+    end
+
+    if State.ESP.Name or State.ESP.Distance then
+        if not entry.billboard then
+            local bb = Instance.new("BillboardGui")
+            bb.Name = "RR_Tag"
+            bb.AlwaysOnTop = true
+            bb.Size = UDim2.new(0, 180, 0, 34)
+            bb.StudsOffset = Vector3.new(0, 2.2, 0)
+            bb.Parent = ESPFolder
+
+            local lbl = Instance.new("TextLabel")
+            lbl.BackgroundTransparency = 1
+            lbl.Size = UDim2.fromScale(1, 1)
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 12
+            lbl.TextColor3 = Color3.new(1, 1, 1)
+            lbl.TextStrokeTransparency = 0.25
+            lbl.Parent = bb
+
+            entry.billboard = bb
+            entry.label = lbl
+        end
+        entry.billboard.Adornee = target.part
+        entry.label.TextColor3 = target.color
+    elseif entry.billboard then
+        entry.billboard:Destroy()
+        entry.billboard = nil
+        entry.label = nil
+    end
+
+    if State.ESP.Line and HasDrawing then
+        if not entry.line then
+            local line = Drawing.new("Line")
+            line.Thickness = 1.5
+            line.Transparency = 0.85
+            entry.line = line
+        end
+        entry.line.Color = target.color
+    elseif entry.line then
+        pcall(function() entry.line:Remove() end)
+        entry.line = nil
+    end
+
+    return entry
+end
+
+-- ==========================================
+-- Aimbot + Static FOV Circle + WallCheck
+-- ==========================================
+local FOVCircle
+if HasDrawing then
+    FOVCircle = Drawing.new("Circle")
+    FOVCircle.Thickness = 1.5
+    FOVCircle.NumSides = 64
+    FOVCircle.Filled = false
+    FOVCircle.Transparency = 0.85
+    FOVCircle.Color = Color3.fromRGB(255, 85, 115)
+end
+
+local function hasLineOfSight(origin, targetPart)
+    if not State.Aimbot.WallCheck then return true end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = { Camera }
+    if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+    if targetPart.Parent then table.insert(ignore, targetPart.Parent) end
+    params.FilterDescendantsInstances = ignore
+
+    local result = Workspace:Raycast(origin, targetPart.Position - origin, params)
+    return result == nil
+end
+
+local function getBestEntityTarget()
+    local entityView = Workspace:FindFirstChild("EntityView")
+    if not entityView then return nil end
+
+    local center = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+    local bestPart = nil
+    local bestDist = State.Aimbot.FOV
+
+    for _, entity in ipairs(entityView:GetChildren()) do
+        local part = entity:FindFirstChild(State.Aimbot.TargetPart, true)
+            or entity:FindFirstChild("Head", true)
+            or getAnchorPart(entity)
+        if part and part:IsA("BasePart") then
+            local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+            if onScreen and screenPos.Z > 0 then
+                local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                if dist2D <= bestDist and hasLineOfSight(Camera.CFrame.Position, part) then
+                    bestDist = dist2D
+                    bestPart = part
+                end
+            end
+        end
+    end
+
+    return bestPart
+end
+
+-- ==========================================
+-- Save Teleport Actions
+-- ==========================================
+local function formatSlotSummary(slotIndex)
+    local slot = State.Teleport.Slots[slotIndex]
+    if not slot then
+        return string.format("Slot %d: Kosong", slotIndex)
+    end
+    return string.format("Slot %d (%s): %.0f, %.0f, %.0f", slotIndex, slot.name or "Saved", slot.x, slot.y, slot.z)
+end
+
+local function saveTeleportSlot(slotIndex, customName)
+    local _, root = getCharacterRoot()
+    if not root then return false end
+    local rx, ry, rz = root.CFrame:ToOrientation()
+    State.Teleport.Slots[slotIndex] = {
+        name = (customName and customName ~= "" and customName) or ("Spot " .. tostring(slotIndex)),
+        x = root.Position.X,
+        y = root.Position.Y,
+        z = root.Position.Z,
+        rx = rx,
+        ry = ry,
+        rz = rz,
+    }
+    saveTeleportSlotsToDisk()
+    return true
+end
+
+local function teleportToSlot(slotIndex)
+    local slot = State.Teleport.Slots[slotIndex]
+    if not slot then return false end
+    local hum, root = getCharacterRoot()
+    if not root then return false end
+
+    local cf = CFrame.new(slot.x, slot.y, slot.z) * CFrame.fromOrientation(slot.rx or 0, slot.ry or 0, slot.rz or 0)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    if hum then hum.Sit = false end
+    root.CFrame = cf + Vector3.new(0, 1.5, 0)
+    return true
+end
+
+-- ==========================================
+-- CFly (Analog Mobile + Aim Direction + Zero Gravity Fall)
+-- ==========================================
+local CFlyBodyVel, CFlyBodyGyro
+local function stopCFly()
+    if CFlyBodyVel then CFlyBodyVel:Destroy() CFlyBodyVel = nil end
+    if CFlyBodyGyro then CFlyBodyGyro:Destroy() CFlyBodyGyro = nil end
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.PlatformStand = false end
+end
+
+local function ensureCFly(root)
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.PlatformStand = true end
+
+    if not CFlyBodyVel or CFlyBodyVel.Parent ~= root then
+        if CFlyBodyVel then CFlyBodyVel:Destroy() end
+        CFlyBodyVel = Instance.new("BodyVelocity")
+        CFlyBodyVel.Name = "RR_CFlyVel"
+        CFlyBodyVel.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+        CFlyBodyVel.Velocity = Vector3.zero
+        CFlyBodyVel.Parent = root
+    end
+
+    if not CFlyBodyGyro or CFlyBodyGyro.Parent ~= root then
+        if CFlyBodyGyro then CFlyBodyGyro:Destroy() end
+        CFlyBodyGyro = Instance.new("BodyGyro")
+        CFlyBodyGyro.Name = "RR_CFlyGyro"
+        CFlyBodyGyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+        CFlyBodyGyro.P = 1e4
+        CFlyBodyGyro.Parent = root
+    end
+end
+
+-- ==========================================
+-- Draggable Floating Toggles (🚀 CFly & ⏳ Teleport)
+-- ==========================================
+local FloatGui = Instance.new("ScreenGui")
+FloatGui.Name = "RedroseHub_FloatingToggles"
+FloatGui.ResetOnSpawn = false
+FloatGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+FloatGui.Parent = game:GetService("CoreGui")
+
+local function createDraggableCircle(name, iconText, defaultPos, accentColor, onTap)
+    local btn = Instance.new("TextButton")
+    btn.Name = name
+    btn.Size = UDim2.fromOffset(52, 52)
+    btn.Position = defaultPos
+    btn.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Text = iconText
+    btn.TextSize = 23
+    btn.Font = Enum.Font.GothamBold
+    btn.Active = true
+    btn.Parent = FloatGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = btn
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 2
+    stroke.Color = accentColor
+    stroke.Parent = btn
+
+    local dragging, dragStart, startPos, moved = false, nil, nil, false
+
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            moved = false
+            dragStart = input.Position
+            startPos = btn.Position
+        end
+    end)
+
+    btn.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = input.Position - dragStart
+            if delta.Magnitude > 6 then
+                moved = true
+            end
+            btn.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    btn.MouseButton1Click:Connect(function()
+        if moved then return end
+        onTap(btn, stroke)
+    end)
+
+    return btn, stroke
+end
+
+local FlyBtn, FlyStroke = createDraggableCircle(
+    "CFlyToggle",
+    "🚀",
+    UDim2.new(1, -72, 0.46, -26),
+    Color3.fromRGB(255, 85, 115),
+    function(_, stroke)
+        State.Movement.CFly = not State.Movement.CFly
+        stroke.Color = State.Movement.CFly and Color3.fromRGB(70, 255, 150) or Color3.fromRGB(255, 85, 115)
+        if not State.Movement.CFly then stopCFly() end
+    end
+)
+FlyBtn.Visible = State.Movement.CFlyShowBtn
+
+local TPBtn, TPStroke = createDraggableCircle(
+    "SaveTPToggle",
+    "⏳",
+    UDim2.new(1, -72, 0.58, -26),
+    Color3.fromRGB(255, 200, 75),
+    function(_, stroke)
+        local ok = teleportToSlot(State.Teleport.ActiveSlot)
+        stroke.Color = ok and Color3.fromRGB(90, 235, 255) or Color3.fromRGB(255, 85, 115)
+        task.delay(0.35, function()
+            if TPStroke then TPStroke.Color = Color3.fromRGB(255, 200, 75) end
+        end)
+    end
+)
+TPBtn.Visible = State.Teleport.ShowBtn
+
+-- ==========================================
+-- Movement, Visuals & Performance Loops
+-- ==========================================
+track(RunService.Stepped:Connect(function()
+    local hum, root = getCharacterRoot()
+    if not hum or not root then return end
+
+    if State.Movement.Noclip and LocalPlayer.Character then
+        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+    end
+
+    if State.Movement.LoopWalkSpeed and not State.Movement.CFly then
+        hum.WalkSpeed = State.Movement.WalkSpeed
+    end
+
+    if State.Movement.AntiVoid and root.Position.Y < State.Movement.VoidY then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.CFrame = CFrame.new(root.Position.X, State.Movement.VoidY + 140, root.Position.Z)
+    end
+end))
+
+track(UserInputService.JumpRequest:Connect(function()
+    if State.Movement.InfJump then
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end))
+
+track(LocalPlayer.Idled:Connect(function()
+    if State.Performance.AntiAFK then
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.zero)
+    end
+end))
+
+local function applyVisualSettings()
+    if State.Visuals.NoFog then
+        Lighting.FogEnd = 1e6
+        Lighting.FogStart = 1e5
+    else
+        Lighting.FogEnd = SavedLighting.FogEnd
+        Lighting.FogStart = SavedLighting.FogStart
+    end
+
+    if State.Visuals.LoopFullbright then
+        Lighting.Ambient = Color3.new(1, 1, 1)
+        Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+        Lighting.Brightness = 2.2
+        Lighting.GlobalShadows = false
+    else
+        Lighting.Ambient = SavedLighting.Ambient
+        Lighting.OutdoorAmbient = SavedLighting.OutdoorAmbient
+        Lighting.Brightness = SavedLighting.Brightness
+        Lighting.GlobalShadows = SavedLighting.GlobalShadows
+    end
+end
+
+local function applyPerformance(enableAntiLag, enableFPSBoost)
+    if enableAntiLag then
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") then
+                v.Enabled = false
+            end
+        end
+    end
+    if enableFPSBoost then
+        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        Lighting.GlobalShadows = false
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v:IsA("BasePart") then
+                v.Material = Enum.Material.SmoothPlastic
+                v.Reflectance = 0
+            elseif v:IsA("Decal") or v:IsA("Texture") then
+                v.Transparency = 1
+            end
+        end
+    end
+end
+
+local lastPromptTick = 0
+track(RunService.Heartbeat:Connect(function()
+    local hum, root = getCharacterRoot()
+    if not hum or not root then return end
+
+    if State.Movement.CFly then
+        ensureCFly(root)
+        local moveDir = hum.MoveDirection
+        local camCF = Camera.CFrame
+        local flyVec = Vector3.zero
+
+        if moveDir.Magnitude > 0.05 then
+            local lookFlat = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+            local rightFlat = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
+            if lookFlat.Magnitude > 1e-4 then lookFlat = lookFlat.Unit end
+            if rightFlat.Magnitude > 1e-4 then rightFlat = rightFlat.Unit end
+
+            local forwardAmt = moveDir:Dot(lookFlat)
+            local rightAmt = moveDir:Dot(rightFlat)
+            local aimDir = camCF.LookVector * forwardAmt + rightFlat * rightAmt
+            if aimDir.Magnitude > 1 then aimDir = aimDir.Unit end
+            flyVec = aimDir * (State.Movement.CFlySpeed * math.clamp(moveDir.Magnitude, 0, 1))
+        end
+
+        CFlyBodyVel.Velocity = flyVec
+        CFlyBodyGyro.CFrame = CFrame.lookAt(root.Position, root.Position + camCF.LookVector)
+    else
+        stopCFly()
+    end
+
+    if State.Utility.AutoMinePrompt and (os.clock() - lastPromptTick) > 0.35 then
+        lastPromptTick = os.clock()
+        for _, desc in ipairs(Workspace:GetDescendants()) do
+            if desc:IsA("ProximityPrompt") and desc.Enabled then
+                local parentPart = desc.Parent:IsA("BasePart") and desc.Parent or desc.Parent:FindFirstChildWhichIsA("BasePart")
+                if parentPart and (parentPart.Position - root.Position).Magnitude <= State.Utility.PromptRange then
+                    pcall(fireproximityprompt, desc)
+                end
+            end
+        end
+    end
+end))
+
+track(RunService.RenderStepped:Connect(function()
+    if State.Visuals.NoFog or State.Visuals.LoopFullbright then
+        applyVisualSettings()
+    end
+
+    if FOVCircle then
+        local show = State.Aimbot.Enabled and State.Aimbot.ShowFOV
+        FOVCircle.Visible = show
+        if show then
+            FOVCircle.Position = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y * 0.5)
+            FOVCircle.Radius = State.Aimbot.FOV
+        end
+    end
+
+    if State.Aimbot.Enabled then
+        local targetPart = getBestEntityTarget()
+        if targetPart then
+            local goalCF = CFrame.lookAt(Camera.CFrame.Position, targetPart.Position)
+            Camera.CFrame = Camera.CFrame:Lerp(goalCF, math.clamp(State.Aimbot.Smoothness, 0.05, 1))
+        end
+    end
+
+    local anyESP = State.ESP.Name or State.ESP.Distance or State.ESP.Chams or State.ESP.Line
+    if not anyESP then
+        clearESP()
+        return
+    end
+
+    if (os.clock() - lastScan) > 0.4 then
+        lastScan = os.clock()
+        cachedTargets = collectESPTargets()
+    end
+
+    local _, root = getCharacterRoot()
+    local originPos = root and root.Position or Camera.CFrame.Position
+    local activeIds = {}
+    local bottomCenter = Vector2.new(Camera.ViewportSize.X * 0.5, Camera.ViewportSize.Y)
+
+    for _, t in ipairs(cachedTargets) do
+        local dist = (t.part.Position - originPos).Magnitude
+        if dist <= State.ESP.Radius then
+            activeIds[t.id] = true
+            local entry = ensureESP(t)
+
+            if entry.label then
+                local parts = {}
+                if State.ESP.Name then table.insert(parts, t.name) end
+                if State.ESP.Distance then table.insert(parts, string.format("[%.0fm]", dist)) end
+                entry.label.Text = table.concat(parts, " ")
+            end
+
+            if entry.line then
+                local pos, onScreen = Camera:WorldToViewportPoint(t.part.Position)
+                if onScreen and pos.Z > 0 then
+                    entry.line.From = bottomCenter
+                    entry.line.To = Vector2.new(pos.X, pos.Y)
+                    entry.line.Visible = true
+                else
+                    entry.line.Visible = false
+                end
+            end
+        end
+    end
+
+    for id, entry in pairs(ESPCache) do
+        if not activeIds[id] then
+            if entry.highlight then entry.highlight:Destroy() end
+            if entry.billboard then entry.billboard:Destroy() end
+            if entry.line then pcall(function() entry.line:Remove() end) end
+            ESPCache[id] = nil
+        end
+    end
+end))
+
+-- ==========================================
+-- WindUI Window & Tabs (Title: RedroseHub)
+-- ==========================================
+if WindUI then
+    local Window = WindUI:CreateWindow({
+        Title = "RedroseHub",
+        Icon = "flame",
+        Author = "CDWF Suite",
+        Folder = "RedroseHub_CDWF",
+        Size = UDim2.fromOffset(570, 430),
+        Theme = "Dark",
+    })
+
+    -- Tab 1: ESP
+    local ESPTab = Window:Tab({ Title = "ESP", Icon = "eye" })
+    ESPTab:Slider({
+        Title = "ESP Radius",
+        Step = 10,
+        Value = { Min = 1, Max = 2000, Default = State.ESP.Radius },
+        Callback = function(v) State.ESP.Radius = v end,
+    })
+    ESPTab:Toggle({ Title = "ESP Name", Default = false, Callback = function(v) State.ESP.Name = v end })
+    ESPTab:Toggle({ Title = "ESP Distance", Default = false, Callback = function(v) State.ESP.Distance = v end })
+    ESPTab:Toggle({ Title = "ESP Chams", Default = false, Callback = function(v) State.ESP.Chams = v end })
+    ESPTab:Toggle({ Title = "ESP Line", Default = false, Callback = function(v) State.ESP.Line = v end })
+
+    local catOrder = { "Entities", "Relics", "Ores", "Loot", "Crates", "Anchors", "Ropes", "Hides", "Notes", "Spawns", "Checkpoints" }
+    for _, cat in ipairs(catOrder) do
+        ESPTab:Toggle({
+            Title = "Category: " .. cat,
+            Default = State.ESP.Categories[cat],
+            Callback = function(v)
+                State.ESP.Categories[cat] = v
+                lastScan = 0
+            end,
+        })
+    end
+
+    -- Tab 2: Ore Filter (Selected Config)
+    local OreTab = Window:Tab({ Title = "Ore Filter", Icon = "gem" })
+    local OreToggles = {}
+    OreTab:Toggle({
+        Title = "Select All Ores",
+        Default = State.ESP.OreFilter.SelectAll,
+        Callback = function(v)
+            State.ESP.OreFilter.SelectAll = v
+            lastScan = 0
+        end,
+    })
+    OreTab:Button({
+        Title = "Clear All Ores",
+        Callback = function()
+            State.ESP.OreFilter.SelectAll = false
+            for _, oreType in ipairs(OreOrder) do
+                State.ESP.OreFilter.Selected[oreType] = false
+                if OreToggles[oreType] and OreToggles[oreType].Set then
+                    pcall(function() OreToggles[oreType]:Set(false) end)
+                end
+            end
+            lastScan = 0
+        end,
+    })
+    for _, oreType in ipairs(OreOrder) do
+        OreToggles[oreType] = OreTab:Toggle({
+            Title = "Ore: " .. oreType,
+            Default = State.ESP.OreFilter.Selected[oreType],
+            Callback = function(v)
+                State.ESP.OreFilter.Selected[oreType] = v
+                lastScan = 0
+            end,
+        })
+    end
+
+    -- Tab 3: Combat
+    local CombatTab = Window:Tab({ Title = "Combat", Icon = "crosshair" })
+    CombatTab:Toggle({ Title = "Entity Aimbot", Default = false, Callback = function(v) State.Aimbot.Enabled = v end })
+    CombatTab:Toggle({ Title = "WallCheck", Default = true, Callback = function(v) State.Aimbot.WallCheck = v end })
+    CombatTab:Toggle({ Title = "Show Static FOV Circle", Default = true, Callback = function(v) State.Aimbot.ShowFOV = v end })
+    CombatTab:Slider({
+        Title = "Aimbot FOV",
+        Step = 1,
+        Value = { Min = 10, Max = 120, Default = State.Aimbot.FOV },
+        Callback = function(v) State.Aimbot.FOV = v end,
+    })
+    CombatTab:Slider({
+        Title = "Aim Smoothness",
+        Step = 0.05,
+        Value = { Min = 0.05, Max = 1, Default = State.Aimbot.Smoothness },
+        Callback = function(v) State.Aimbot.Smoothness = v end,
+    })
+
+    -- Tab 4: Movement
+    local MoveTab = Window:Tab({ Title = "Movement", Icon = "rocket" })
+    MoveTab:Toggle({ Title = "Noclip", Default = false, Callback = function(v) State.Movement.Noclip = v end })
+    MoveTab:Toggle({ Title = "LoopWalkSpeed", Default = false, Callback = function(v) State.Movement.LoopWalkSpeed = v end })
+    MoveTab:Slider({
+        Title = "WalkSpeed",
+        Step = 1,
+        Value = { Min = 16, Max = 80, Default = State.Movement.WalkSpeed },
+        Callback = function(v) State.Movement.WalkSpeed = v end,
+    })
+    MoveTab:Toggle({ Title = "InfJump", Default = false, Callback = function(v) State.Movement.InfJump = v end })
+    MoveTab:Toggle({ Title = "AntiVoid", Default = false, Callback = function(v) State.Movement.AntiVoid = v end })
+    MoveTab:Toggle({
+        Title = "CFly (Analog + Aim)",
+        Default = false,
+        Callback = function(v)
+            State.Movement.CFly = v
+            FlyStroke.Color = v and Color3.fromRGB(70, 255, 150) or Color3.fromRGB(255, 85, 115)
+            if not v then stopCFly() end
+        end,
+    })
+    MoveTab:Slider({
+        Title = "CFly Speed",
+        Step = 2,
+        Value = { Min = 16, Max = 140, Default = State.Movement.CFlySpeed },
+        Callback = function(v) State.Movement.CFlySpeed = v end,
+    })
+    MoveTab:Toggle({
+        Title = "Show 🚀 Button",
+        Default = true,
+        Callback = function(v)
+            State.Movement.CFlyShowBtn = v
+            FlyBtn.Visible = v
+        end,
+    })
+
+    -- Tab 5: Save Teleport
+    local TPTab = Window:Tab({ Title = "Teleport", Icon = "map-pin" })
+    local slotLabels = {}
+    local customSpotName = ""
+
+    local function refreshSlotLabels()
+        for i = 1, 5 do
+            if slotLabels[i] and slotLabels[i].SetTitle then
+                pcall(function() slotLabels[i]:SetTitle(formatSlotSummary(i)) end)
+            end
+        end
+    end
+
+    TPTab:Slider({
+        Title = "Active Slot (⏳ Target)",
+        Step = 1,
+        Value = { Min = 1, Max = 5, Default = State.Teleport.ActiveSlot },
+        Callback = function(v)
+            State.Teleport.ActiveSlot = math.clamp(math.floor(v), 1, 5)
+            saveTeleportSlotsToDisk()
+        end,
+    })
+    TPTab:Input({
+        Title = "Custom Slot Label",
+        Placeholder = "Contoh: Base / Rope / Vault",
+        Callback = function(txt) customSpotName = tostring(txt or "") end,
+    })
+    TPTab:Toggle({
+        Title = "Show ⏳ Button",
+        Default = true,
+        Callback = function(v)
+            State.Teleport.ShowBtn = v
+            TPBtn.Visible = v
+        end,
+    })
+    TPTab:Button({
+        Title = "Save Current Pos -> Active Slot",
+        Callback = function()
+            if saveTeleportSlot(State.Teleport.ActiveSlot, customSpotName) then
+                refreshSlotLabels()
+            end
+        end,
+    })
+    TPTab:Button({
+        Title = "Teleport -> Active Slot",
+        Callback = function()
+            teleportToSlot(State.Teleport.ActiveSlot)
+        end,
+    })
+
+    for i = 1, 5 do
+        slotLabels[i] = TPTab:Paragraph({ Title = formatSlotSummary(i), Desc = "Gunakan tombol di bawah untuk save/teleport/hapus." })
+        TPTab:Button({
+            Title = string.format("Save Slot %d", i),
+            Callback = function()
+                if saveTeleportSlot(i, customSpotName) then
+                    refreshSlotLabels()
+                end
+            end,
+        })
+        TPTab:Button({
+            Title = string.format("TP Slot %d", i),
+            Callback = function()
+                teleportToSlot(i)
+            end,
+        })
+        TPTab:Button({
+            Title = string.format("Clear Slot %d", i),
+            Callback = function()
+                State.Teleport.Slots[i] = nil
+                saveTeleportSlotsToDisk()
+                refreshSlotLabels()
+            end,
+        })
+    end
+
+    -- Tab 6: Visuals & Utility
+    local VisTab = Window:Tab({ Title = "Visuals", Icon = "sun" })
+    VisTab:Toggle({
+        Title = "NoFog",
+        Default = false,
+        Callback = function(v)
+            State.Visuals.NoFog = v
+            applyVisualSettings()
+        end,
+    })
+    VisTab:Toggle({
+        Title = "LoopFullbright",
+        Default = false,
+        Callback = function(v)
+            State.Visuals.LoopFullbright = v
+            applyVisualSettings()
+        end,
+    })
+    VisTab:Toggle({ Title = "AutoMinePrompt", Default = false, Callback = function(v) State.Utility.AutoMinePrompt = v end })
+    VisTab:Toggle({ Title = "AntiAFK", Default = true, Callback = function(v) State.Performance.AntiAFK = v end })
+    VisTab:Button({ Title = "AntiLag", Callback = function() applyPerformance(true, false) end })
+    VisTab:Button({ Title = "FPS Boost", Callback = function() applyPerformance(true, true) end })
+end
